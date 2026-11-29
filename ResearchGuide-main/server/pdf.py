@@ -2,9 +2,20 @@
 """导入 PDF：抽文字层。页数 / 字数 / 加密在这里拦。"""
 from __future__ import annotations
 
+import re
 import time
 from io import BytesIO
 from typing import Any
+
+_BREAK = re.compile(r"[\x0b\x0c\x1c-\x1e\x85]")
+_CTRL = re.compile(r"[\x00-\x08\x0e-\x1b\x1f\x7f-\x84\x86-\x9f]")
+
+
+def clean_text(text: str) -> str:
+    """去掉控制字符（换行、制表、回车留着；换页、垂直制表这类 str.splitlines 当成断行的换成换行）。
+    字体里查不到对应字符的字形（公式里的减号、连字）抽出来常是 \\x00：页面上是看不见的字符，学生抄不出来，
+    原句核对也就对不上；SQLite 的 length() 数到它就停。"""
+    return _CTRL.sub("", _BREAK.sub("\n", text))
 
 
 class PdfError(Exception):
@@ -33,7 +44,7 @@ def extract_pdf(data: bytes, deadline: float | None = None) -> dict[str, Any]:
             parts.append(page.extract_text() or "")
         except Exception:
             parts.append("")
-    text = "\n".join(parts)
+    text = clean_text("\n".join(parts))
     if len(text) > 600_000:
         raise PdfError("文字太多")
     if len(text.strip()) == 0:
@@ -43,5 +54,5 @@ def extract_pdf(data: bytes, deadline: float | None = None) -> dict[str, Any]:
     title = ""
     meta = getattr(reader, "metadata", None)
     if meta is not None:
-        title = str(getattr(meta, "title", "") or "")[:200]
+        title = clean_text(str(getattr(meta, "title", "") or ""))[:200]
     return {"text": text, "pages": len(pages), "title": title}
