@@ -6083,9 +6083,13 @@ async function renderCard() {
     cards.fields.forEach((f) => {
       const box = el("label", `cf${f.quote ? " cf-quote" : ""}${f.own ? " cf-own" : ""}`);
       box.appendChild(el("span", "cf-label", `${esc(f.label)}${f.own ? '<i>只能你自己写</i>' : ""}`));
+      // 这一栏要写什么，常显在栏名下面。原来只是输入框里的灰字：带读搬进来的栏一上来就是填好的，根本看不到；
+      // 读者小组里急性子 3/3 说看不懂「主张、证据、假设」。
+      // 试过在搬进来的栏名旁边再标一个来源标签（说这栏是带读里答过的）：和「只能你自己写」并排，读者反而问「到底是答过了还是要重写」，
+      // 问「这谁填的」的人数没少，所以没留。是谁填的只在顶上那段话里说。
+      if (f.hint) box.appendChild(el("span", "cf-hint", esc(f.hint)));
       const ta = el("textarea");
       ta.rows = f.quote ? 3 : 2;
-      ta.placeholder = f.hint;
       ta.value = state.fields[f.key] || "";
       ta.addEventListener("input", () => { state.fields[f.key] = ta.value; save(); });
       box.appendChild(ta);

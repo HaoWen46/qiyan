@@ -528,3 +528,28 @@ def test_login_admin_fold_footer_and_chat_shortcut_present():
     assert "不用聊完" not in chat  # 第四轮：两个按钮旁的那句解释删掉，开场第二段已说「不想聊也行」
     assert re.search(r'<p class="build-stamp">界面版本 <b>w\d+</b></p>', html)
     assert "Ctrl+Shift+R" not in html
+
+
+def test_reading_card_fields_explain_themselves_under_the_label():
+    """阅读卡每一栏要写什么，常显在栏名下面，不是输入框里的灰字：带读搬进来的栏一上来就是填好的，灰字根本看不到。
+    读者小组里急性子 3/3 看不懂「主张、证据、假设」，认真的问「主张」和「主张 · 原句」什么关系。"""
+    import sys
+    sys.path.insert(0, str(WEB.parent / "server"))
+    import reading
+    app = (WEB / "js" / "app.js").read_text(encoding="utf-8")
+    css = (WEB / "css" / "styles.css").read_text(encoding="utf-8")
+    assert 'if (f.hint) box.appendChild(el("span", "cf-hint", esc(f.hint)));' in app
+    assert "ta.placeholder = f.hint" not in app
+    assert ".cf-hint {" in css
+    by_key = {f["key"]: f for f in reading.CARD_FIELDS}
+    assert [f["label"] for f in reading.CARD_FIELDS] == ["主张", "主张 · 原句", "证据", "方法", "假设", "局限 · 原句", "我会改什么"]  # 栏名不动
+    for f in reading.CARD_FIELDS:
+        assert 6 <= len(f["hint"]) <= 22, f      # 手机上一行约 21 个字：尽量不折行
+        assert "锚点" not in f["hint"]
+        if f.get("quote"):
+            assert "从" in f["hint"] and "抄" in f["hint"], f   # 要抄原文的栏说明白是抄
+    assert "上面那条主张" in by_key["claim_quote"]["hint"]   # 说清和「主张」的关系
+    assert "最好" not in by_key["evidence_quote"]["hint"]   # 读者 3/6 问「最好带数字」是不是必须：改成举例
+    assert "不用翻译" in by_key["claim_quote"]["hint"]      # 原句照抄、不翻译（quotes.locate 按原文逐字找）；加了这句认真读者仍 3/3 问两栏怎么对应，没去掉
+    assert "带读里你答的" not in app                        # 试过在栏名旁标来源，和「只能你自己写」打架，没留
+    assert "自己的话" in by_key["claim"]["hint"]
