@@ -6,6 +6,18 @@
 
 ---
 
+## [2026-11-29] [FIX] 心理学（PsyArXiv）论文能带读了：论文来源分支并入主干，PDF 分段并行下载，不带编号的标题能分节，PDF 正文按段显示
+
+- 变更内容：（1）`feat/paper-sources`（下面两条 2026-10-31 的条目：sources.py 分发层、OpenAlex）并入 main，界面版本 w118；并入前 main 上 PsyArXiv 论文点「开始带读」是 400（虚拟用户第一轮 P1：2 位心理学学生 2/2 卡在这里）。（2）PDF 下载改成分段并行（`limits.fetch_ranged`：先问一个字节拿到总长度和重定向后的地址，再 12 条连接各领 64 KB，空下来的连接重做跑得最久的那段）。原因：OSF 的 PDF 存储单条连接只有 4–16 KB/s，40 秒时限内取不完，结果每一篇都退回摘要、再锁七天不重试。（3）有 PDF 但这次没取下来（超时、断线、解析库没装）十分钟后再试；真没有 PDF、超过 10 MB、超 80 页、扫描件才按七天算。预热（`/api/admin/papers/warm`）下载时限 150 秒，学生打开论文时 40 秒；预热的返回多一个 `abstract_only`。（4）PDF 正文里不带编号、独占一行的标题（Abstract / Introduction / Methods / Results / Discussion，心理学和生医的写法）现在能分节：带读按「摘要 / 引言 / 方法 / 实验 / 局限」出题，页面「跳到」有了章节；原来整篇平均切成「第 1–4 部分」。（5）PDF 论文的引文在哪一节、有没有局限段，改用和分站同一套标题；原来用宽松规则，正文里以 Experiment / Results 开头的折行被当成标题，讨论段里的局限引文会被判成「出自实验」。（6）论文页：PDF 正文各行接着排成一段，原来一行一段（每 8–10 个词断一次）。
+- 实测（2026-11-29，本机，不在境内网络；函数计算上的速度没测）：`psyarxiv:hd6xj`（PDF 1.7 MB）单连接 90 秒只下到 655 KB；改后页面第一次打开 40.4 秒拿到全文（11.5 万字），之后从库里读 7–12 毫秒。`psyarxiv:m6gsu` 36 秒拿到全文，带读出 8 题，分站是摘要 / 引言 / 方法 / 实验 / 局限，第 1 题引摘要原句判过。`psyarxiv:fs8c4` 的 PDF 超过 10 MB，仍只有摘要。8 条连接约 40 秒、16 条约 30 秒，取了 12。
+- 合并前自动审查指出两处，已改：库里已有正文的 OSF / OpenAlex 论文，带读每答一题都会重下一遍 PDF（`main._paper_index` → `sources.fulltext` 原来只对「只有摘要」的记录走库）——现在有正文就直接用库里的，本机一次作答从 18 秒以上降到 2.5 秒；不带编号的标题前面有缩进时，位置给的是缩进之后，页面按行首认标题会认不出——现在给行首。
+- 三位心理学人设的 Haiku 学生在改后的本机版本上各走一遍（2026-11-29，都读的是 `psyarxiv:m6gsu`）：3/3 开了带读并交卷，过 5、6、6 题（共 8 题）；局限题 2/3 引讨论段原句判过。第一轮同一步是 2/2 卡住。
+- 没做：下到一半的 PDF 不留着下次接着下；论文页段落的判断是估的（上一行明显没排满又以句末标点收尾才算新一段），长行收尾的段落会和下一段连在一起。
+- 影响文档：docs/CHANGELOG.md、docs/DEPLOY.md（「论文来源可达性」加一条：发版后看预热返回的 `abstract_only`）
+- 影响模块：server/limits.py（`fetch_meta`、`fetch_ranged`、`SizeLimitError`）、server/osf.py、server/openalex.py、server/sources.py、server/reading.py、server/arxiv.py（`_SEC_BARE`、`section_at(strict)`）、server/quotes.py、server/admin.py、web/js/app.js、web/css/styles.css、web/index.html、server/tests/test_fetch_ranged.py、test_pdf_sections.py、test_sources.py、test_openalex.py、test_web_copy_sources.py
+- 决策来源：虚拟用户批量测试工单 VC-05（原定先把入口藏起来；这里直接把带读修通，入口不用藏）；owner 2026-10-24「依赖 arXiv 对多数学科没用」
+- 登记人：陈浩文（Claude Code）
+
 ## [2026-11-29] [UX] 手机上聊天入口从圆按钮改成贴右边的窄条
 
 - 变更内容：手机宽度（≤600px）下，右下角 64px 的聊天圆按钮（连光圈 74px）压住正文和表单输入框右边 35–40px；阅读卡表单那一屏，Haiku 读者小组三轮 5/6、4/6、4/6 说它压住输入框。改成贴着屏幕右边的窄条（34×56px，能点的范围 44px 宽）：375px 宽的屏上输入框到 330px 为止，窄条从 341px 起。在阅读卡那一页量过：表单一段每 60px 停一次共 27 处，原来的圆有 13 处压住文本框、9 处压住输入框，窄条（连能点的范围）0 处；整页带读、表单两种状态各从上到下停 193 处，窄条底下都没有输入框、按钮和正文。点开还是全屏对话，关掉后窄条回来；电脑版不变。同一屏同一套提示再给 6 位读者看：说它压住输入框的 4/6 → 2/6（图上它挨着「假设」那一栏，其实不重叠），仍有 4/6 点名它碍事。界面版本 w116 → w117。
@@ -88,6 +100,23 @@
 - 影响模块：server/tutor.py、server/tests/test_tutor.py
 - 决策来源：陈浩文（2026-11-28 24 位虚拟学生试跑，六条都对着库里的数据复现过）
 - 登记人：陈浩文
+## [2026-10-31] [架构] OpenAlex 接入：全学科目录与搜索底座，中文能搜，经济 / 心理 / 基础医学每个节点加 OpenAlex 话题
+
+- 变更内容：新增 `server/openalex.py`（免 key；`search` 中英文检索、`recent` 按学科子领域取近三年被引最多、`meta`、`fulltext` 有 OA PDF 就抽文否则只有摘要；作品挂在 arXiv 上的归一成裸 arXiv id，正文照旧走 LaTeXML）。`sources.py` 认 `openalex:W…`。`knowledge/arxiv_topics.json`：790.* 经济 9 个、190.* 心理 8 个、310.* 基础医学 9 个节点各加一个 `source: openalex` 话题（OpenAlex 子领域号 + 英文关键词），今日 / 目录收集 / 预热都按话题列表自动带上。`GET /api/papers/search` 去掉「中文 400」：库内 → 英文先 arXiv 再 OpenAlex 补、中文只问 OpenAlex；库内搜索认中文。搜索框提示改「中英文都行」。
+- 影响文档：docs/CHANGELOG.md
+- 影响模块：server/openalex.py、server/sources.py、server/reading.py、server/paper_collect.py、server/interests.py、server/admin.py、server/main.py、server/store.py、knowledge/arxiv_topics.json、web/js/app.js、server/tests/test_openalex.py
+- 决策来源：本地工作单 docs/tasks/31 的 S2（S3：Europe PMC 全文、NBER；导入 PDF 挂目录）
+- 登记人：陈浩文（Claude Code）
+
+---
+
+## [2026-10-31] [架构] 论文来源分发层 sources.py：OSF / bioRxiv 论文能打开能带读，来源标签按 ref 推导，管理员可达性探针
+
+- 变更内容：新增 `server/sources.py`（`kind / clean / cached / fulltext / label / landing_url / probe`），`main.py`（`/api/papers/{id}`、`_paper_ref`、带读三条路由、交卡）、`reading.py`（`warm_fetch`、分拣、交卡、简报）、`tutor.py`（`_require`）、`paper_collect.py`（正文循环）改为经它分派，不再各写 arXiv / OSF / bioRxiv 的 if 链。修掉两处旧病：PsyArXiv 论文点「带读答题」返回 400（`arxiv.clean_id` 拒掉前缀）、`GET /api/papers/psyarxiv:…` 只读库不取正文；取不到正文而目录里有摘要时给摘要。新增 `GET /api/admin/sources/probe`：从函数计算实例并行打一遍 arXiv / OSF / bioRxiv / OpenAlex / Europe PMC / NBER / Crossref，返回状态码和耗时（上线前跑，境内可达性以此为准）。前端论文页：来源标签与原文链接由 ref 前缀推导（`sourceLabel` / `paperHome`），OSF/bioRxiv 的 PDF 正文写「正文来自 PDF，引文可逐字核对」而不是「你导入的 PDF」，列表「有全文」徽标把 PDF 正文也算上。界面版本 w115。
+- 影响文档：docs/DEPLOY.md（新节「论文来源可达性」）、docs/CHANGELOG.md
+- 影响模块：server/sources.py、server/main.py、server/reading.py、server/tutor.py、server/paper_collect.py、server/admin.py、web/js/app.js、web/index.html、tools/verify/verify_tutor_render.js、server/tests/test_sources.py、server/tests/test_web_copy_sources.py
+- 决策来源：owner 2026-10-24「依赖 arXiv 对多数学科没用」；本地工作单 docs/tasks/31 的 S1（S2 接 OpenAlex 作全学科目录与搜索底座）
+- 登记人：陈浩文（Claude Code）
 
 ## [2026-10-24] [UX] 登录页同意行跟标签走；访客入口改短；过线改合格
 

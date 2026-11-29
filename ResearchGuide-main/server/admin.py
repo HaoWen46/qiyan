@@ -240,8 +240,8 @@ def papers_collect(request: Request, node: str = "", quota: int = 20, fulltext: 
         raise HTTPException(400, "quota 须在 1–50")
     if fulltext < 0 or fulltext > quota:
         raise HTTPException(400, "fulltext 须在 0–quota")
-    if source not in ("", "arxiv", "osf", "biorxiv", "medrxiv"):
-        raise HTTPException(400, "source 只认 arxiv / osf / biorxiv / medrxiv")
+    if source not in ("", "arxiv", "osf", "biorxiv", "medrxiv", "openalex"):
+        raise HTTPException(400, "source 只认 arxiv / osf / biorxiv / medrxiv / openalex")
     import paper_collect
     if not store.try_collect_lock(max_seconds):
         raise HTTPException(409, "采集正在跑")
@@ -259,13 +259,15 @@ def papers_warm(request: Request, budget: int = 240):
     _admin(request)
     import reading
     t0 = time.time()
-    done, failed = 0, 0
+    done, failed, abstract_only = 0, 0, 0
     targets = reading.warm_targets()
     for aid, pinned, hint in targets:
         if time.time() - t0 > budget:
             break
         try:
-            reading.warm_fetch(aid, hint=hint or None)
+            got = reading.warm_fetch(aid, hint=hint or None)
+            if (got or {}).get("source") not in ("html", "pdf"):
+                abstract_only += 1  # 取到了但只有摘要（没有 PDF / PDF 没取下来）：这个数一直很大说明这台机器够不着正文
             if pinned:
                 row = store.get_paper_text(aid)
                 if row:
@@ -274,7 +276,16 @@ def papers_warm(request: Request, budget: int = 240):
         except Exception:
             failed += 1
     remaining = max(0, len(targets) - done - failed)
-    return {"done": done, "failed": failed, "remaining": remaining}
+    return {"done": done, "failed": failed, "remaining": remaining, "abstract_only": abstract_only}
+
+
+@router.get("/api/admin/sources/probe")
+def sources_probe(request: Request, timeout: float = 8.0):
+    """从这台机器（函数计算实例）出去，各论文来源一次最小请求：状态码与耗时。
+    上线前跑一次，境内可达性以这个为准（本机能通不代表云上能通）。"""
+    _admin(request)
+    import sources
+    return {"checked_at": now_iso(), "sources": sources.probe(timeout=max(1.0, min(float(timeout), 20.0)))}
 
 
 @router.get("/api/admin/stats")
