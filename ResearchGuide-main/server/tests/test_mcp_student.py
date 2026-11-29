@@ -798,3 +798,45 @@ def test_tutor_session_key_matches_the_page_for_papers_outside_a_kit(client, mon
     t.start_tutor()
     assert [(p, b["kit"]) for p, b in starts] == [("/api/tutor/2307.03172/start", ""), ("/api/tutor/2009.03300/start", "llm-eval")]
 
+
+
+def test_recommended_directions_under_one_code_are_separate_buttons_and_keep_their_node(client, monkeypatch):
+    """经济学人设复跑时见到的：推荐了「宏观」和「经济学」两个节点，老代码都是 econ，工具层打印成两个一样的「选方向：econ」，
+    选哪个都落到 econ 的默认节点。页面是按节点选的（推荐卡带 node）；工具层照页面：按钮写节点名，选了以后 trail.dir 是那个节点。"""
+    import recommendations
+    monkeypatch.setattr(recommendations, "direction_suggestions", lambda uid, portrait_id=None: [
+        {"node": "790.13", "why": "你说想看货币政策", "evidence_refs": []},
+        {"node": "790", "why": "你在经济学院", "evidence_refs": []},
+    ])
+
+    def trail_of(t):
+        return client.get(f"/api/projects/{t._portrait_id()}/trail", headers={"Authorization": f"Bearer {t.s.token}"}).json()
+
+    t = _tools(client)
+    t.start_as_student("knows_direction", "test-model")
+    out = t.press("研读")
+    labels = [lab for lab, _ in t.s.buttons if lab.startswith("选方向：")]
+    assert "选方向：宏观" in labels and "选方向：经济学" in labels, labels
+    assert len(labels) == len(set(labels)), labels            # 没有两个一样的按钮
+    assert "选方向：econ" not in labels                        # 推荐卡不再只写代码
+    assert "宏观（econ）" in out["text"] and "经济学（econ）" in out["text"]
+    assert "选方向：ai" in labels                              # 没推荐到的方向照旧写代码
+    t.press("选方向：宏观")
+    assert t.s.direction == "econ"
+    got = trail_of(t)
+    assert got["dir"] == "790.13" and got["code"] == "econ" and got["sel"] == ["790.13"], got
+
+    # 只写冒号后面的名字、用 choose_direction 工具，也走屏幕上那个按钮（带节点）
+    t2 = _tools(client)
+    t2.start_as_student("careless", "test-model")
+    t2.press("研读")
+    out = mcp_student.call_tool(t2, "choose_direction", {"code": "经济学"})
+    assert out.get("isError") is not True, out
+    assert trail_of(t2)["dir"] == "790"
+
+    # 写老代码仍然认：落到这个代码的默认节点
+    t3 = _tools(client)
+    t3.start_as_student("diligent_y1", "test-model")
+    t3.press("研读")
+    mcp_student.call_tool(t3, "choose_direction", {"code": "选方向：stat"})
+    assert t3.s.direction == "stat" and trail_of(t3)["dir"] == "110.67"

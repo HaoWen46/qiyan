@@ -317,6 +317,11 @@ class Tools:
     def choose_direction(self, code: str) -> dict:
         self._need_student()
         self._event("step", f"choose_direction:{code}")
+        # 屏幕上有这个按钮（整段「选方向：宏观」或只写冒号后面的「宏观」）就按那个按钮走：推荐卡的按钮带着树节点
+        want = _norm(re.sub(r"^选方向\s*[：:]\s*", "", code or ""))
+        for lab, fn in self.s.buttons:
+            if want and lab.startswith("选方向：") and _norm(lab[len("选方向："):]) == want:
+                return self._guard(fn)
         return self._guard(lambda: self._choose_direction(code))
 
     def search_projects(self, keywords: str = "") -> dict:
@@ -486,7 +491,7 @@ class Tools:
     def _direction_choices(self, lines: list[str], btns: list) -> None:
         """「还没有方向」时把能选的方向列出来：先用推荐卡（卡片里方向在 card["direction"]），没有就列全部方向。"""
         s = self.s
-        found: list[tuple[str, str, str]] = []
+        found: list[tuple[str, str, str, str]] = []
         try:
             cards = (self.api.call("GET", f"/api/directions/recommend?uid={s.uid}", token=s.token) or {}).get("cards") or []
         except ApiError:
@@ -495,19 +500,28 @@ class Tools:
             d = c.get("direction") if isinstance(c.get("direction"), dict) else c
             code = str(d.get("code") or d.get("id") or "")
             if code:
-                found.append((code, str(d.get("name") or d.get("title") or code), str(c.get("why_you") or d.get("blurb") or "")[:60]))
+                found.append((code, str(d.get("name") or d.get("title") or code), str(c.get("why_you") or d.get("blurb") or "")[:60],
+                              str(c.get("node") or "")))
         rest: list[tuple[str, str, str]] = []
         try:
             import planner
-            have = {c for c, _, _ in found}
+            have = {c for c, _, _, _ in found}
             rest = [(k, v["name"], "") for k, v in planner.DIRECTIONS.items() if k not in have]
         except Exception:
             rest = []
         if found or rest:
             lines.append("还没有方向，先选一个：")
-            for code, name, why in found:
+            # 页面按树节点选（web/js/app.js：推荐卡带 node，chooseDirection(card.node)）。同一个老代码下可以推两个节点
+            # （「宏观」「经济学」都是 econ），按钮只写代码就成了两个一模一样的「选方向：econ」，选哪个都落到老代码的默认节点。
+            # 带节点的卡按钮写节点名，选的时候把节点一起带上；不带节点的（规则卡、其它方向）照旧写代码。
+            used: set[str] = set()
+            for code, name, why, node in found:
+                tag = (name if node else code) or code
+                if tag in used:
+                    tag = f"{tag}（{node or code}）"
+                used.add(tag)
                 lines.append(f"· {name}（{code}）{('：' + why) if why else ''}（按你说过的推荐）")
-                btns.append((f"选方向：{code}", (lambda cd=code: self._choose_direction(cd))))
+                btns.append((f"选方向：{tag}", (lambda cd=code, nd=node: self._choose_direction(cd, nd))))
             if rest:
                 lines.append("其它方向：" + "、".join(f"{name}（{code}）" for code, name, _ in rest))
                 for code, name, _ in rest:
@@ -1055,7 +1069,7 @@ class Tools:
         return "交上去了。" + ("合格。" if c["status"] == "pass" else "还差一点，看每一条的说明，改了可以再交。")
 
     # 方向
-    def _choose_direction(self, code: str) -> str:
+    def _choose_direction(self, code: str, node: str = "") -> str:
         s = self.s
         code = (code or "").strip()
         m = re.search(r"[：:]\s*([a-z_]+)\s*$", code)  # 「选方向：ai」整段按钮文字也认
@@ -1071,12 +1085,12 @@ class Tools:
         s.direction = code
         # 页面选方向（web/js/app.js chooseDirection）还会把「当前方向」写进这份画像的 trail；
         # 研读目录、今日推荐认的是 trail.dir，只调上面那个接口，研读会一直说「这个方向还没有目录」。
-        node = ""
-        try:
-            import planner
-            node = str(planner.LEGACY_DIR.get(code) or "")
-        except Exception:
-            node = ""
+        if not node:
+            try:
+                import planner
+                node = str(planner.LEGACY_DIR.get(code) or "")
+            except Exception:
+                node = ""
         if node:
             pid = self._portrait_id()
             prev = self.api.call("GET", f"/api/projects/{pid}/trail", token=s.token)
@@ -1266,7 +1280,7 @@ TOOLS: list[dict] = [
     {"name": "finish_tutor", "description": "带读交卷。", "inputSchema": {"type": "object", "properties": {}}},
     {"name": "fill_card", "description": "在阅读卡表单里填一栏：field 是栏的编号（1–7、a–g）或名字，text 是内容；text 留空就是清空这一栏。",
      "inputSchema": {"type": "object", "properties": {"field": {"type": "string"}, "text": {"type": "string"}}, "required": ["field"]}},
-    {"name": "choose_direction", "description": "选一个研究方向（屏幕上「选方向：xx」里的代码）。", "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}},
+    {"name": "choose_direction", "description": "选一个研究方向（屏幕上「选方向：xx」冒号后面的字，方向名或代码都行）。", "inputSchema": {"type": "object", "properties": {"code": {"type": "string"}}, "required": ["code"]}},
     {"name": "search_projects", "description": "在「项目」里按关键词搜项目。", "inputSchema": {"type": "object", "properties": {"keywords": {"type": "string"}}}},
     {"name": "pick_project", "description": "选定屏幕上列出的第 n 个项目。", "inputSchema": {"type": "object", "properties": {"n": {"type": "integer", "default": 1}}}},
     {"name": "submit_project", "description": "把示例作品（zip）交给当前选定的项目，看评阅。", "inputSchema": {"type": "object", "properties": {}}},
