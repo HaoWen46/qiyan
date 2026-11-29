@@ -6,6 +6,15 @@
 
 ---
 
+## [2026-11-29] [FIX] 今日 / 研读的推荐认 OpenAlex 的论文
+
+- 变更内容：`server/recommendations.py` 的 `normalize` 原来只认 arXiv、PsyArXiv / SocArXiv、bioRxiv 的 id，`openalex:W…` 一律丢掉；现在也认。经济、医学方向的目录来自 OpenAlex，漏了它，这些方向的今日和研读推荐里只剩 arXiv 的论文，目录里采来的那几十篇进不了推荐（目录接口 `/api/papers/dir` 和搜索里一直有）。
+- 起因：推荐模块（10-24 并入）写在 OpenAlex（11-29 并入）之前，两边各自的测试都过。2026-11-29 在本机采了经济学节点（790：OpenAlex 35 篇、arXiv 45 篇，按名次交错），放三位经济学人设的 Haiku 学生进去：3/3 注册、进入、带读、交作品都做完了，但三位读的都是 arXiv 的论文，没有一位见到 OpenAlex 的。
+- 影响文档：docs/CHANGELOG.md
+- 影响模块：server/recommendations.py、server/tests/test_recommendations.py
+- 决策来源：三位经济学人设的人工学生复跑（2026-11-29）
+- 登记人：陈浩文（Claude Code）
+
 ## [2026-11-29] [FIX] PDF 抽出的正文去掉控制字符
 
 - 变更内容：`server/pdf.py` 抽完文字后去掉控制字符（`clean_text`）：换行、制表、回车照留；换页、垂直制表这类 `str.splitlines` 当成断行的换成换行；其余（`\x00` 等）删掉。PDF 标题同样处理。导入的 PDF、PsyArXiv、OpenAlex 的 PDF 都走这里。
