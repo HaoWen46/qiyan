@@ -683,6 +683,7 @@ class Tools:
         text = text or str(it.get("summary") or it.get("abstract") or "")
         title = s.paper.get("title_zh") or s.paper.get("title") or aid
         s.screen, s.title, s.shown_station = "paper", "论文", ""
+        s.passage_station, s.passage_at = "", 0  # 换了一篇论文：原文从头看起（上一篇翻到哪和这一篇无关）
         more = (f"\n（全文 {len(text)} 字，这里只显示开头；开始带读后，每道题会带上它问的那一节原文）"
                 if len(text) > PAPER_HEAD else "")
         s.body = f"{title}\n{text[:PAPER_HEAD]}{more}".strip()

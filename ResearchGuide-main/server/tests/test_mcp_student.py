@@ -490,6 +490,16 @@ def test_tutor_screen_shows_the_section_the_question_is_about(client):
     assert "METHOD-START" in out["text"] and "TAIL-OF-METHOD" not in out["text"] and t.s.passage_at == 0
     t.press("往下看原文")
     assert t.s.passage_at == 2800
+    # 换一篇论文（哪怕题目还是「方法」这一节）：从头看起，不沿用上一篇翻到的位置
+    t.s.papers = [{"arxiv_id": "local:0123456789ab", "title": "另一篇"}]
+    t._open_paper(1)
+    assert t.s.passage_at == 0 and t.s.passage_station == ""
+    t.s.paper = {"id": "2307.03172", "title": "T", "text": text}
+    t.s.screen = "tutor"
+    t._tutor_screen()
+    assert "METHOD-START" in t.s.body and "TAIL-OF-METHOD" not in t.s.body
+    t.press("往下看原文")
+    assert t.s.passage_at == 2800
     # 换到别的节的题：从那一节开头看起
     t.s.tutor["slots"].append({"qid": "q3", "station": "abstract", "question": "摘要说了什么？", "attempts": 0})
     t.s.tutor["cur"], t.s.tutor["total"] = 2, 3
