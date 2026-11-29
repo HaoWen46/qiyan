@@ -819,8 +819,10 @@ def test_recommended_directions_under_one_code_are_separate_buttons_and_keep_the
     assert "选方向：宏观" in labels and "选方向：经济学" in labels, labels
     assert len(labels) == len(set(labels)), labels            # 没有两个一样的按钮
     assert "选方向：econ" not in labels                        # 推荐卡不再只写代码
-    assert "宏观（econ）" in out["text"] and "经济学（econ）" in out["text"]
+    assert "· 宏观：" in out["text"] and "· 经济学：" in out["text"]
+    assert "宏观（econ）" not in out["text"] and "经济学（econ）" not in out["text"]   # 这两行不印老代码：印了学生就敲 econ，落到默认节点
     assert "选方向：ai" in labels                              # 没推荐到的方向照旧写代码
+    assert "选方向：econ" not in labels                        # 经济学（790）这张卡就是 econ 的默认节点，不再重复列
     t.press("选方向：宏观")
     assert t.s.direction == "econ"
     got = trail_of(t)
@@ -840,3 +842,37 @@ def test_recommended_directions_under_one_code_are_separate_buttons_and_keep_the
     t3.press("研读")
     mcp_student.call_tool(t3, "choose_direction", {"code": "选方向：stat"})
     assert t3.s.direction == "stat" and trail_of(t3)["dir"] == "110.67"
+
+
+def test_paper_lists_say_whether_full_text_is_there_like_the_page(client, monkeypatch):
+    """页面在今日 / 研读每篇论文后面标「有全文」或「只有摘要」，没取过正文的不标；工具层照印。"""
+    assert mcp_student._lib_tag({"lib": "html"}) == "〔有全文〕" and mcp_student._lib_tag({"lib": "pdf"}) == "〔有全文〕"
+    assert mcp_student._lib_tag({"lib": "abstract"}) == "〔只有摘要〕"
+    assert mcp_student._lib_tag({"lib": ""}) == "" and mcp_student._lib_tag({}) == ""
+    import recommendations
+    monkeypatch.setattr(recommendations, "recommend", lambda uid, portrait_id=None, scene="read", base=None: {
+        "status": "basic", "message": "基础列表", "warnings": [], "items": [
+            {"id": "2401.00001", "title": "Paper with full text", "summary": "s", "url": "https://arxiv.org/abs/2401.00001", "lib": "pdf"},
+            {"id": "2401.00002", "title": "Paper with abstract only", "summary": "s", "url": "https://arxiv.org/abs/2401.00002", "lib": "abstract"},
+            {"id": "2401.00003", "title": "Paper not fetched yet", "summary": "s", "url": "https://arxiv.org/abs/2401.00003", "lib": ""},
+        ]})
+    t = _tools(client)
+    t.start_as_student("knows_direction", "test-model")
+    text = t.press("研读")["text"]
+    assert "1. Paper with full text〔有全文〕" in text, text
+    assert "2. Paper with abstract only〔只有摘要〕" in text
+    third = next(ln for ln in text.splitlines() if ln.startswith("3. "))
+    assert third == "3. Paper not fetched yet", third        # 没取过正文的不标
+
+
+def test_parent_direction_still_offered_when_only_a_subfield_is_recommended(client, monkeypatch):
+    """只推荐了细一级的节点（宏观）时，「其它方向」里仍然有经济学（econ）：学生说过「没有经济学可选，只能选近似的」。"""
+    import recommendations
+    monkeypatch.setattr(recommendations, "direction_suggestions", lambda uid, portrait_id=None: [
+        {"node": "790.13", "why": "你说想看货币政策", "evidence_refs": []}])
+    t = _tools(client)
+    t.start_as_student("knows_direction", "test-model")
+    out = t.press("研读")
+    labels = [lab for lab, _ in t.s.buttons if lab.startswith("选方向：")]
+    assert "选方向：宏观" in labels and "选方向：econ" in labels, labels
+    assert "经济学（econ）" in out["text"]

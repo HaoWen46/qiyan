@@ -103,7 +103,10 @@ def abstract_locked(ref: str, row: dict[str, Any] | None) -> bool:
 def _shape(row: dict[str, Any], ref: str) -> dict[str, Any]:
     return {"id": ref, "title": row.get("title") or ref, "source": row.get("source") or "abstract",
             "text": row.get("text") or "", "url": row.get("url") or "", "tables": row.get("tables") or [],
-            "retry_after": row.get("retry_after") or 0}
+            "retry_after": row.get("retry_after") or 0,
+            # 只有摘要时为什么（pdf_blocked / pdf_failed / no_pdf……）：页面和人工学生工具层按它说「过十分钟再取」还是「去原文读」。
+            # 原来这里不带，第一次取的时候有、之后从库里读就没了，页面退回那句笼统的话。
+            "reason": row.get("reason") or ""}
 
 
 def cached(ref: str) -> dict[str, Any] | None:

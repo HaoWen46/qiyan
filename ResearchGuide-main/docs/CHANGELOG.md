@@ -6,6 +6,17 @@
 
 ---
 
+## [2026-11-29] [FIX] PDF 全文的论文在列表里也标「有全文」；只取到摘要时说清是哪一种；人工学生工具层照页面印这两处
+
+- 变更内容：（1）页面列表：今日 / 研读每篇论文后面的「有全文 / 只有摘要」，外层条件原来只认 html 和 abstract，正文从 PDF 取到的论文（PsyArXiv、OpenAlex、arXiv 没有网页版的那些）什么都不标；现在标「有全文」。（2）论文页：标题下面那句「只取到摘要：正文引文核对不了，请先读原文」按 `paper.reason` 分开说——这次没取下来的（`html_failed` / `pdf_failed`）写「这次正文没取下来，过十分钟重开这篇会再取」；出版方不给取的（`pdf_blocked`）、没有公开全文的（`no_pdf`）、PDF 读不出字的（`pdf_too_big` / `pdf_unreadable` / `pdf_too_short`）各说各的，让学生去原文读；没有 reason 的老记录照旧。OSF / OpenAlex 的摘要记录从库里读出来时原来不带 reason（`server/sources.py` `_shape`），第一次打开有、之后再打开就退回笼统的那句；现在带上（自动审查指出的）。（3）人工学生工具层（`server/mcp_student.py`）：今日 / 研读列表照页面印〔有全文〕〔只有摘要〕（没取过正文的不标）；论文页印页面那一句；带节点的推荐方向那一行不再印老代码（印了学生就照着敲 `choose_direction econ`，落到默认节点）；只推荐了细一级节点时「其它方向」里仍列出大方向；`tools/synthetic/student_prompt.txt` 和 `docs/agents/STUDENT_AGENT.md` 里 `choose_direction` 的说明改成「冒号后面的字，名字或代码」。界面版本 w119 → w120。
+- 起因：上一条合了之后，本机放三位经济学人设的 Haiku 学生复跑了两轮（三位都做完注册登录、进入、带读、交作品）。第一轮（工具层不印标记）：2/3 开了同一篇只有摘要的 OpenAlex 论文，进了带读才知道只出 3 题；三位都敲 `choose_direction econ`，落在默认节点 790。之前两轮虚拟学生里「进了带读才知道只有摘要」是 4/21 次——页面列表上其实有「只有摘要」的标，是工具层没印。第二轮（印了标记、方向那行不印代码）：选了方向的两位开的都是标着〔有全文〕的 OpenAlex PDF 论文（8.1 万字、9.5 万字），其中一位选「数量经济」落在 790.35；第三位没选方向，从今日开了一篇没取过正文的 arXiv 论文，本机到 arXiv 的链路慢，这次网页版没取下来，只有摘要，回话里说「没弄清全文何时才能获取」，所以有了（2）；另一位说「没有经济学可选，只能选近似的数量经济」，所以「其它方向」里补回大方向。
+- 实测（本机）：页面搜到 `openalex:W4321612671`（PDF 全文），列表里标「有全文」；`2203.15646`（被 arXiv 撤下）论文页写「只取到摘要：这篇没有公开的全文可取」，`openalex:W4407527980` 写「正文来自 PDF，引文可逐字核对」；工具层今日列表印「A Practical Guide to Shift-Share Instruments〔有全文〕」，论文页印〔正文已取到，引文可逐字核对〕，方向那两行是「· 经济学：…」「· 数量经济：…」。
+- 没做的：推荐排序不看有没有全文，已知只有摘要的照常排。每轮只有三位学生，「印了标记就不挑只有摘要的」只是这一次看到的，不当结论。
+- 影响文档：docs/CHANGELOG.md、docs/agents/STUDENT_AGENT.md
+- 影响模块：web/js/app.js、web/index.html、server/mcp_student.py、server/sources.py、tools/synthetic/student_prompt.txt、tools/verify/verify_tutor_render.js、server/tests/test_mcp_student.py、server/tests/test_web_copy_sources.py、server/tests/test_sources.py
+- 决策来源：三位经济学人设的人工学生复跑两轮（2026-11-29）
+- 登记人：陈浩文（Claude Code）
+
 ## [2026-11-29] [FIX] 人工学生工具层：推荐的方向按树节点选，不再出现两个一样的「选方向」按钮
 
 - 变更内容：`server/mcp_student.py` 列方向时原来只用老代码（ai / econ / …）当按钮上的字和选的依据。推荐接口 `/api/directions/recommend` 给的是树节点（卡片带 `node`），同一个老代码下可以推两个节点——经济学人设见到的是「经济学」（790）和「数量经济」（790.35），屏幕上是两个一模一样的 `[选方向：econ]`，选哪个都落到 econ 的默认节点 790。页面不是这样：推荐卡按节点选（`web/js/app.js` `chooseDirection(card.node)`），当前方向（`trail.dir`）就是那个节点。现在工具层照页面：带节点的推荐卡按钮写节点名（`[选方向：数量经济]`），选了以后 `trail.dir` 写那个节点；没推荐到的其它方向照旧写代码，落到老代码的默认节点。`choose_direction` 工具认按钮整段文字、冒号后面的名字、老代码三种写法。

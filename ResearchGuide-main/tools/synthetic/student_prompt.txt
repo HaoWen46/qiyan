@@ -13,7 +13,7 @@
   answer_tutor '你的回答'      回答带读的问题；不想答就 answer_tutor --skip
   finish_tutor                带读交卷
   fill_card 假设 '内容'         屏幕是「阅读卡」时填一栏：栏的编号或名字 + 内容
-  choose_direction ai         选方向（屏幕上「选方向：xx」里的代码）
+  choose_direction ai         选方向（屏幕上「选方向：xx」冒号后面的字，名字或代码）
   search_projects '关键词'     搜项目
   pick_project 1              选第 1 个项目
   submit_project              交作品

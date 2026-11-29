@@ -505,7 +505,8 @@ class Tools:
         rest: list[tuple[str, str, str]] = []
         try:
             import planner
-            have = {c for c, _, _, _ in found}
+            # 推荐的是细一级的节点（数量经济）时，这个代码的大方向（经济学）仍然列在「其它方向」里：页面的方向树什么时候都能选它
+            have = {c for c, _, _, nd in found if not nd or nd == planner.LEGACY_DIR.get(c)}
             rest = [(k, v["name"], "") for k, v in planner.DIRECTIONS.items() if k not in have]
         except Exception:
             rest = []
@@ -520,7 +521,9 @@ class Tools:
                 if tag in used:
                     tag = f"{tag}（{node or code}）"
                 used.add(tag)
-                lines.append(f"· {name}（{code}）{('：' + why) if why else ''}（按你说过的推荐）")
+                # 带节点的那一行不印老代码：印了学生就照着敲 choose_direction econ，落到默认节点而不是他看中的那个
+                shown = name if tag == name else f"{name}（{node or code}）" if node else f"{name}（{code}）"
+                lines.append(f"· {shown}{('：' + why) if why else ''}（按你说过的推荐）")
                 btns.append((f"选方向：{tag}", (lambda cd=code, nd=node: self._choose_direction(cd, nd))))
             if rest:
                 lines.append("其它方向：" + "、".join(f"{name}（{code}）" for code, name, _ in rest))
@@ -616,7 +619,7 @@ class Tools:
             else:
                 self._direction_choices(lines, btns)
         for i, it in enumerate(items, 1):
-            lines.append(f"{i}. {it.get('title_zh') or it.get('title') or it.get('arxiv_id')}")
+            lines.append(f"{i}. {it.get('title_zh') or it.get('title') or it.get('arxiv_id')}{_lib_tag(it)}")
             btns.append((f"打开论文 {i}", (lambda k=i: self._open_paper(k))))
         s.screen, s.title, s.body, s.input_hint = "today", "今日", "\n".join(lines), ""
         s.buttons = self._nav_buttons(btns)
@@ -662,7 +665,7 @@ class Tools:
         for i, it in enumerate(items, 1):
             kws = [(w.get("zh") or w.get("en") or "") if isinstance(w, dict) else str(w) for w in (it.get("keywords") or [])[:3]]
             kw = "、".join(w for w in kws if w)
-            lines.append(f"{i}. {it.get('title_zh') or it.get('title') or it.get('id')}" + (f"（{kw}）" if kw else ""))
+            lines.append(f"{i}. {it.get('title_zh') or it.get('title') or it.get('id')}" + (f"（{kw}）" if kw else "") + _lib_tag(it))
             if it.get("why"):
                 lines.append(f"   {str(it['why'])[:160]}")
             btns.append((f"打开论文 {i}", (lambda k=i: self._open_paper(k))))
@@ -685,10 +688,11 @@ class Tools:
         # 页面打开论文时带的是这一条自己的工具包（web/js/app.js openCard(aid, kitForCard)，推荐列表里不在工具包的论文是空串），
         # 不沿用上一篇的。带读会话按 (用户, 工具包, 论文) 存：键不一样，同一个账号在页面上就看不到这里开的带读。
         s.kit = str(it.get("card_kit") or it.get("kit") or "")
-        text = ""
+        text, note = "", ""
         try:
             p = self.api.call("GET", f"/api/papers/{aid}", token=s.token, timeout=120)
             if isinstance(p, dict):
+                note = _abs_note(p)  # 页面在标题下面写的那句：正文取到了没有、没取到是哪一种
                 text = str(p.get("text") or p.get("abstract") or p.get("summary") or "")
                 s.paper["title"] = p.get("title") or s.paper.get("title")
                 s.paper["text"] = str(p.get("text") or "")
@@ -700,7 +704,7 @@ class Tools:
         s.passage_station, s.passage_at = "", 0  # 换了一篇论文：原文从头看起（上一篇翻到哪和这一篇无关）
         more = (f"\n（全文 {len(text)} 字，这里只显示开头；开始带读后，每道题会带上它问的那一节原文）"
                 if len(text) > PAPER_HEAD else "")
-        s.body = f"{title}\n{text[:PAPER_HEAD]}{more}".strip()
+        s.body = f"{title}\n{('〔' + note + '〕' + chr(10)) if note else ''}{text[:PAPER_HEAD]}{more}".strip()
         s.input_hint = ""
         card = [("写阅读卡", self._open_card)] if self._card_available() else []
         s.buttons = self._nav_buttons([("开始带读", self._start_tutor)] + card + [
@@ -1249,6 +1253,35 @@ class Tools:
     def _need_student(self) -> None:
         if not self.s.uid or self.s.ended:
             raise ApiError(0, "还没上线：先 start_as_student")
+
+
+# 论文页顶上那句「正文取到了没有」（web/js/app.js 的 absNote / abstractOnlyNote，一字不差）。
+_ABSTRACT_NOTES = {
+    "html_failed": "只取到摘要：这次正文没取下来，过十分钟重开这篇会再取",
+    "pdf_failed": "只取到摘要：这次正文没取下来，过十分钟重开这篇会再取",
+    "pdf_blocked": "只取到摘要：全文在出版方那边，站内取不到，请到原文去读",
+    "no_pdf": "只取到摘要：这篇没有公开的全文可取",
+    "pdf_too_big": "只取到摘要：这篇的 PDF 站内读不出正文，请到原文去读",
+    "pdf_unreadable": "只取到摘要：这篇的 PDF 站内读不出正文，请到原文去读",
+    "pdf_too_short": "只取到摘要：这篇的 PDF 站内读不出正文，请到原文去读",
+}
+_ABSTRACT_DEFAULT = "只取到摘要：正文引文核对不了，请先读原文"
+
+
+def _abs_note(p: dict) -> str:
+    src = str(p.get("source") or "")
+    if src == "html":
+        return "正文已取到，引文可逐字核对"
+    if src == "pdf":
+        return "正文来自 PDF，引文可逐字核对"
+    return _ABSTRACT_NOTES.get(str(p.get("reason") or ""), _ABSTRACT_DEFAULT)
+
+
+def _lib_tag(it: dict) -> str:
+    """页面在今日 / 研读的每篇论文后面标「有全文」或「只有摘要」（web/js/app.js 的 kp-lib；还没取过正文的不标）。
+    工具层原来不印：学生进了带读才知道这篇只有摘要、只出 3 题（两轮虚拟学生 4/21、2/3 次）。"""
+    lib = str(it.get("lib") or "")
+    return "〔有全文〕" if lib in ("html", "pdf") else "〔只有摘要〕" if lib == "abstract" else ""
 
 
 def _norm(x: str) -> str:

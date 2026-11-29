@@ -46,7 +46,7 @@
 | `open_paper(n)` | 打开列表里第 n 篇 |
 | `start_tutor()` / `answer_tutor(text, skip?)` / `finish_tutor()` | 带读 |
 | `fill_card(field, text)` | 屏幕是「阅读卡」时填一栏：`field` 是栏的编号（1–7、a–g）或名字；交卡按屏幕上的「交这张卡 / 交新一版」 |
-| `choose_direction(code)` | 选方向（屏幕上「选方向：xx」里的代码） |
+| `choose_direction(code)` | 选方向（屏幕上「选方向：xx」冒号后面的字，名字或代码） |
 | `search_projects(keywords?)` / `pick_project(n)` / `submit_project()` | 项目：搜、选、交示例作品 |
 | `stuck(reason)` | 不知道怎么办时必须调 |
 | `end_day(summary?)` | 今天结束；返回步数、卡住次数、完成的目标 |
