@@ -120,6 +120,7 @@ class _Watch:
     def __init__(self, deadline: float, idle: float | None = None) -> None:
         self.deadline = deadline
         self.idle = idle
+        self.head_deadline: float | None = None  # 还没等到响应头时的时限（fetch_meta 的 head）；等到了置回 None
         self.killed = False
         self.done = False
         self._dups: list[socket.socket] = []
@@ -134,7 +135,11 @@ class _Watch:
         left = self.left()
         if left <= 0:
             raise ReadLimitError("超过总时限")
-        return _resolve(host, port, min(left, self.idle) if self.idle else left)
+        wait = min(left, self.idle) if self.idle else left
+        if self.head_deadline is not None:
+            # 看门狗只关得了 socket，打断不了解析：响应头的时限要在这里自己算进去（重定向到新主机时也一样）
+            wait = min(wait, max(0.01, self.head_deadline - time.monotonic()))
+        return _resolve(host, port, wait)
 
     def adopt(self, sock: socket.socket) -> None:
         """登记原 socket 和副本。TLS 包装会摘走原对象，副本指向同一条连接；
@@ -299,11 +304,13 @@ def fetch_meta(req: urllib.request.Request, *, timeout: float, max_bytes: int,
     _WATCHDOG.add(watch)
     answered = _Head(watch, time.monotonic() + head) if head and head < timeout else None
     if answered:
+        watch.head_deadline = answered.deadline
         _WATCHDOG.add(answered)
     try:
         with opener.open(req, timeout=min(timeout, idle) if idle else timeout) as resp:
             if answered:
                 answered.done = True
+                watch.head_deadline = None
             body = read_limited(resp, max_bytes, deadline, idle)
             meta = (int(getattr(resp, "status", 0) or 0), resp.headers, str(resp.geturl() or req.full_url))
         if watch.killed:
@@ -313,7 +320,8 @@ def fetch_meta(req: urllib.request.Request, *, timeout: float, max_bytes: int,
     except (urllib.error.HTTPError, ReadLimitError):
         raise
     except (OSError, http.client.HTTPException) as exc:
-        if answered and not answered.done and watch.killed and time.monotonic() < deadline:
+        if answered and not answered.done and time.monotonic() < deadline and (
+                watch.killed or time.monotonic() >= answered.deadline):
             raise ReadLimitError(f"{head:g} 秒没有等到响应") from exc
         _translate(exc, watch, deadline)
     finally:

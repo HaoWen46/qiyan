@@ -149,6 +149,29 @@ def test_answer_limit_only_covers_the_response_headers(srv):
     assert limits.fetch_ranged(srv + "/file", timeout=10, max_bytes=1_000_000, answer=0.5) == BLOB
 
 
+def test_answer_limit_also_bounds_the_dns_wait(srv, monkeypatch):
+    """域名解析打断不了，看门狗关 socket 也管不到它：第一问的解析最多等 answer 秒；正文各段没有这个限制。"""
+    real, waits = limits._resolve, []
+
+    def spy(host, port, wait):
+        waits.append(wait)
+        return real(host, port, wait)
+    monkeypatch.setattr(limits, "_resolve", spy)
+    assert limits.fetch_ranged(srv + "/file", timeout=10, max_bytes=1_000_000, answer=0.5) == BLOB
+    assert waits[0] <= 0.5 and len(waits) > 1 and min(waits[1:]) > 0.5
+
+    def slow(host, port, wait):         # 解析 1.2 秒才回来
+        time.sleep(min(wait, 1.2))
+        if wait < 1.2:
+            raise limits.ReadLimitError("超过总时限（域名解析）")
+        return real(host, port, wait)
+    monkeypatch.setattr(limits, "_resolve", slow)
+    t0 = time.monotonic()
+    with pytest.raises(limits.ReadLimitError) as exc:
+        limits.fetch_ranged(srv + "/file", timeout=10, max_bytes=1_000_000, answer=0.3)
+    assert time.monotonic() - t0 < 1.0 and "没有等到响应" in str(exc.value)
+
+
 def test_refusal_classes():
     assert [limits.refusal(c) for c in (401, 403, 451)] == ["blocked"] * 3
     assert [limits.refusal(c) for c in (404, 410)] == ["gone"] * 2
