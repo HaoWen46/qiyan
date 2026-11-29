@@ -203,6 +203,26 @@ def test_openalex_catalogue_papers_reach_the_recommendation(monkeypatch):
     assert out["items"][0]["url"] == "https://doi.org/10.1038/s43247-023-01173-x" and out["items"][0]["source"] == "openalex"
 
 
+def test_paper_removed_from_arxiv_is_not_recommended_again():
+    """2203.15646 被 arXiv 撤下（网页版、PDF 都是 404）。第一位学生打开后它以摘要入库，原来会从「库里的摘要」那一路
+    再推荐给所有人：2026-11-29 两位经济学人设的学生读的都是它，带读只有 3 题。"""
+    u, p, _ = user(goal="想读双重差分的方法论文")
+    row = {"title": "Difference-in-Differences for Policy Evaluation", "source": "abstract",
+           "text": "Difference-in-differences is one of the most used identification strategies. " * 3,
+           "url": "https://arxiv.org/abs/2203.15646", "retry_after": 9e12}
+    store.put_paper_text("2203.15646", {**row, "id": "2203.15646", "reason": "no_pdf"})
+    store.put_paper_text("2611.32374", {**row, "id": "2611.32374", "title": "Slow one", "reason": "pdf_failed"})
+    store.put_paper_text("openalex:W4390954339", {**row, "id": "openalex:W4390954339", "reason": "no_pdf"})
+    store.put_paper_dir("790", "openalex:W4390954339", "oa-econ", 1, "openalex", "No open PDF but still listed",
+                        summary="A catalogue paper whose publisher has no open PDF. " * 3, url="https://doi.org/10.1/x")
+    store.set_trail(u, p, {"dir": "790", "dirs": ["790"], "sel": ["790"]})
+    ids = [v["id"] for v in rec.local_candidates(rec.snapshot(u, p))]
+    assert "2203.15646" not in ids
+    assert "2611.32374" in ids             # 这次没取下来的不算撤下
+    assert "openalex:W4390954339" in ids   # OpenAlex 的 no_pdf 是「没有开放 PDF」，照常列
+    assert rec._dedup([{"id": "2203.15646", "title": "from search", "summary": "x"}]) == []
+
+
 def test_no_topic_basic_without_model_call(monkeypatch):
     u, p, f = user()
     store.update_fact(f.id, status="deleted")

@@ -18,7 +18,7 @@
 | 带读 | 论文页「AI 带读 / 写阅读卡」两页签；8 题（七栏各一 + 引言理解题）。硬判：`quotes.locate` / `check_limitation` / `_check_own` + 滑窗查抄；过了再模型按 criteria 判。pending 可重判。任何有效 arXiv id 和本人导入的 PDF 都能带读；没模型则带读灰显。本地 PDF 不交卡、题目不进共享缓存 | 每题 ≤3 次、整篇 ≤40 次；判卷 ≤15 次；节选 ≤3500 字；站长 <200 字并入下一站 |
 | 版本 | 每交一次记一版，返回比上一版多过几条；首次过线写一条 `behavior` 能力事实进账本 | — |
 | 矩阵 | 只用学生自己过线卡的最新版；同一指标方向相反（up vs down）标冲突；一列一半以上空着标空列 | 至少 3 张过线卡 |
-| 原文 | arxiv.org/html 的 `<article>` 正文，公式保留 TeX；没有 HTML 版退回摘要并如实标注。正文进 SQLite `paper_text`，发版后预热；导入 PDF 进 `user_papers`，只本人可见 | 请求串行、间隔 ≥3 秒；`ARXIV_CACHE_MAX_BYTES` 在 /tmp 期间 100MB |
+| 原文 | arxiv.org/html 的 `<article>` 正文，公式保留 TeX；没有 HTML 版（arXiv 回 404）就取 PDF 抽字（`source=pdf`，没有表格），PDF 也没有才退回摘要并如实标注。正文进 SQLite `paper_text`，发版后预热；导入 PDF 进 `user_papers`，只本人可见 | 请求串行、间隔 ≥3 秒；`ARXIV_CACHE_MAX_BYTES` 在 /tmp 期间 100MB |
 
 ## 3. 定位层
 

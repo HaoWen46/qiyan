@@ -260,6 +260,7 @@ def papers_warm(request: Request, budget: int = 240):
     import reading
     t0 = time.time()
     done, failed, abstract_only = 0, 0, 0
+    why: dict[str, int] = {}
     targets = reading.warm_targets()
     for aid, pinned, hint in targets:
         if time.time() - t0 > budget:
@@ -268,6 +269,8 @@ def papers_warm(request: Request, budget: int = 240):
             got = reading.warm_fetch(aid, hint=hint or None)
             if (got or {}).get("source") not in ("html", "pdf"):
                 abstract_only += 1  # 取到了但只有摘要（没有 PDF / PDF 没取下来）：这个数一直很大说明这台机器够不着正文
+                key = str((got or {}).get("reason") or "unknown")  # 为什么只有摘要：pdf_failed / html_failed 多 = 这台机器到来源太慢
+                why[key] = why.get(key, 0) + 1
             if pinned:
                 row = store.get_paper_text(aid)
                 if row:
@@ -276,7 +279,7 @@ def papers_warm(request: Request, budget: int = 240):
         except Exception:
             failed += 1
     remaining = max(0, len(targets) - done - failed)
-    return {"done": done, "failed": failed, "remaining": remaining, "abstract_only": abstract_only}
+    return {"done": done, "failed": failed, "remaining": remaining, "abstract_only": abstract_only, "why": why}
 
 
 @router.get("/api/admin/sources/probe")

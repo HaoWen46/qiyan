@@ -6,6 +6,19 @@
 
 ---
 
+## [2026-11-29] [FIX] arXiv 没有网页版正文的论文改从 PDF 取全文；被撤下的论文不再推荐
+
+- 变更内容：`server/arxiv.py` 原来只取 `arxiv.org/html/<id>`，arXiv 回 404（较早的论文、只交了 PDF 的论文没有网页版）就存成「只有摘要」锁七天，带读只出 3 题、不算读完全文。现在 404 之后接着取 `arxiv.org/pdf/<id>` 抽字（走同一把限速锁，单连接，最多等 40 秒，≤10 MB / 80 页），存成 `source=pdf`，页面和带读按已有的 PDF 路径分节。网页版只是这一次没取到（超时、5xx）时不取 PDF：PDF 抽的字没有表格，不能因为一次超时就永久存成正文。
+- 变更内容：`paper_text` 加 `reason` 列（老库启动时自动补），只有摘要的行记原因：`no_pdf`（arXiv 上 PDF 也是 404，即被撤下）/ `pdf_blocked` / `pdf_too_big` / `pdf_unreadable` / `pdf_too_short` 七天后再试，`pdf_failed` / `html_failed` 十分钟后再试。OSF / OpenAlex 原来算出来没存的原因也一并入库。arXiv 的旧行没有原因 = 存于这次改动之前，不再按七天锁：发版后第一次打开或预热就去取 PDF。
+- 变更内容：`server/recommendations.py` 不再推荐已知被 arXiv 撤下的论文（`reason=no_pdf` 的 arXiv 行）；`POST /api/admin/papers/warm` 的返回加 `why`（这一轮只有摘要的各是什么原因）。
+- 实测（2026-11-29 本机，测试库里 20 篇只有摘要的 arXiv 论文）：7 篇没有网页版但有 PDF（71–998 KB），1 篇被 arXiv 管理员撤下（2203.15646，网页版和 PDF 都是 404），12 篇有网页版（0.33–2.6 MB）但当时本机到 arXiv 单连接约 15 KB/s、30 秒内取不完。改后从页面逐篇打开没有网页版的那 8 篇：6 篇拿到全文（1.6–7.5 万字，9–48 秒），被撤下的仍是摘要（`no_pdf`），998 KB 的一篇 40 秒没下完（`pdf_failed`，十分钟后再试）。其中 2407.02591 开带读出 8 题，分站 摘要 / 引言 / 方法 / 实验 / 结论。
+- 没做、没测：链路慢时网页版取不完的那 12 篇不在这次范围（仍是十分钟后重试）；预热没有给 arXiv 放宽时限；函数计算到 arXiv 的速度没有测过。
+- 起因：三位经济学人设的 Haiku 学生里两位读的是 2203.15646，带读只有 3 题；查下来它是被撤下的论文，第一次被打开后以摘要入库，又从「库里的摘要」那一路推荐给了第二位。
+- 影响文档：docs/CHANGELOG.md、docs/DEPLOY.md、docs/READING_POSITIONING.md、docs/PAPER_COLLECTION.md
+- 影响模块：server/arxiv.py、server/store.py、server/sources.py、server/reading.py、server/recommendations.py、server/admin.py、server/main.py（注释）、server/tests/test_arxiv_pdf_fallback.py、server/tests/test_recommendations.py
+- 决策来源：三位经济学人设的人工学生复跑（2026-11-29）
+- 登记人：陈浩文（Claude Code）
+
 ## [2026-11-29] [FIX] 今日 / 研读的推荐认 OpenAlex 的论文
 
 - 变更内容：`server/recommendations.py` 的 `normalize` 原来只认 arXiv、PsyArXiv / SocArXiv、bioRxiv 的 id，`openalex:W…` 一律丢掉；现在也认。经济、医学方向的目录来自 OpenAlex，漏了它，这些方向的今日和研读推荐里只剩 arXiv 的论文，目录里采来的那几十篇进不了推荐（目录接口 `/api/papers/dir` 和搜索里一直有）。

@@ -22,7 +22,7 @@ from pathlib import Path
 from typing import Any
 
 import logs
-from limits import ReadLimitError, TTLCache, fetch
+from limits import ReadLimitError, SizeLimitError, TTLCache, fetch, refusal
 from singleflight import SingleFlight
 
 API = "https://export.arxiv.org/api/query"
@@ -37,6 +37,8 @@ _LAST_CALL = [0.0]
 _META = TTLCache(META_TTL, 512)
 MAX_ATOM_BYTES = 5 * 1024 * 1024
 MAX_HTML_BYTES = 40 * 1024 * 1024  # 最长的 HTML 版论文（如 HELM）也在这个量级以内
+MAX_PDF_BYTES = 10_000_000  # 没有网页版正文时取 PDF：和 OSF / OpenAlex 的 PDF 同一个上限
+PDF_WAIT = 40  # 下载 PDF 最多等多久（这段时间占着 arXiv 的限速锁）
 _FLIGHT = SingleFlight()  # 同一 URL / 同一篇论文并发只取一次（限速锁下，重复请求每个都要排 3 秒）
 ID_RE = re.compile(r"^\d{4}\.\d{4,5}$")
 LOCAL_RE = re.compile(r"^local:[0-9a-f]{12}$")
@@ -78,7 +80,8 @@ def _get(url: str, timeout: int = 20, max_bytes: int = MAX_ATOM_BYTES) -> bytes:
         except urllib.error.HTTPError as exc:
             raise ArxivError(f"arXiv 返回 HTTP {exc.code}", exc.code) from exc
         except ReadLimitError as exc:
-            raise ArxivError(f"arXiv 响应{exc}") from exc
+            # 超过字节上限记 413：重取也一样，调用方据此不再试；超时仍是 0
+            raise ArxivError(f"arXiv 响应{exc}", 413 if isinstance(exc, SizeLimitError) else 0) from exc
         except (urllib.error.URLError, TimeoutError, OSError) as exc:
             raise ArxivError("连不上 arXiv") from exc
         finally:
@@ -339,7 +342,7 @@ def _from_store(aid: str) -> dict[str, Any] | None:
         return None
     if not row:
         return None
-    return {k: row[k] for k in row if k in ("id", "title", "source", "text", "url", "tables", "retry_after")}
+    return {k: row[k] for k in row if k in ("id", "title", "source", "text", "url", "tables", "retry_after", "reason")}
 
 
 def _load(aid: str) -> dict[str, Any] | None:
@@ -437,13 +440,20 @@ def _needs_reparse(got: dict[str, Any]) -> bool:
     return got.get("source") == "html" and "tables" not in got
 
 
+def locked(got: dict[str, Any] | None) -> bool:
+    """只有摘要的这份还没到重试时间。没记原因的是加 PDF 退路之前存的（那时没有网页版就直接锁七天），
+    当作到期：下次打开会去取 PDF，不用等那七天过完。"""
+    return bool(got) and got.get("source") == "abstract" and bool(got.get("reason")) \
+        and time.time() < float(got.get("retry_after") or 0)
+
+
 def _cached(aid: str) -> dict[str, Any] | None:
-    """磁盘缓存：正文版一直有效；只有摘要的到了重试时间就当没有（旧缓存没有重试时间，也当到期）。
+    """磁盘缓存：正文版一直有效；只有摘要的到了重试时间就当没有（旧缓存没有重试时间或没记原因，也当到期）。
     抽表之前的正文在用户路径照常返回，带 needs_reparse，重取交给预热。"""
     got = _load(aid)
     if not got:
         return None
-    if got.get("source") == "abstract" and time.time() >= got.get("retry_after", 0):
+    if got.get("source") == "abstract" and not locked(got):
         return None
     if _needs_reparse(got):
         return {**got, "needs_reparse": True}
@@ -466,12 +476,34 @@ def _title_from_html(page: str) -> str:
 
 
 def fulltext(arxiv_id: str, hint: dict[str, Any] | None = None) -> dict[str, Any]:
-    """{id, source: 'html' | 'abstract', text, title}；全文落盘缓存。hint 有标题/摘要时省元数据。"""
+    """{id, source: 'html' | 'pdf' | 'abstract', text, title}；全文落盘缓存。hint 有标题/摘要时省元数据。
+    先取网页版正文；arXiv 回 404（没有网页版）才取 PDF 抽字；都没有才是摘要。"""
     aid = clean_id(arxiv_id)
     got = _cached(aid)
     if got is not None:
         return got
     return _FLIGHT.do(("fulltext", aid), lambda: _fetch_fulltext(aid, hint))
+
+
+def _pdf_text(aid: str) -> tuple[str, str, str]:
+    """arXiv 没有这篇的网页版正文时取 PDF 抽字 → (正文, PDF 里写的标题, 没取到的原因)。
+    原因同 OpenAlex / OSF：pdf_failed 是这次没成、过一会儿值得再试（超时、5xx、解析库没装）；
+    no_pdf（撤稿的论文没有 PDF）、pdf_blocked、pdf_too_big、pdf_unreadable（超过 80 页、扫描件）、pdf_too_short 重取也一样。"""
+    try:
+        blob = _get(f"https://arxiv.org/pdf/{aid}", timeout=PDF_WAIT, max_bytes=MAX_PDF_BYTES)
+    except ArxivError as exc:
+        if exc.status == 413:
+            return "", "", "pdf_too_big"
+        return "", "", {"blocked": "pdf_blocked", "gone": "no_pdf"}.get(refusal(exc.status), "pdf_failed")
+    import pdf as pdf_mod
+    try:
+        got = pdf_mod.extract_pdf(blob, deadline=time.time() + 30)
+    except Exception as exc:
+        return "", "", "pdf_failed" if "还没装" in str(exc) else "pdf_unreadable"
+    text = got.get("text") or ""
+    if len(text) <= 2000:
+        return "", "", "pdf_too_short"
+    return text, got.get("title") or "", ""
 
 
 def _fetch_fulltext(aid: str, hint: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -494,7 +526,9 @@ def _fetch_fulltext(aid: str, hint: dict[str, Any] | None = None) -> dict[str, A
         result = {"id": aid, "title": aid, "source": "abstract", "text": "",
                   "url": f"https://arxiv.org/abs/{aid}", "tables": []}
     retry = RETRY_NO_HTML
+    reason = "no_html"  # 只有摘要时记下原因（见 locked）
     html_ok = False
+    try_pdf = False
     try:
         page = _get(f"https://arxiv.org/html/{aid}", timeout=30, max_bytes=MAX_HTML_BYTES).decode("utf-8", errors="replace")
         if "</html>" not in page[-4096:].lower():
@@ -506,9 +540,31 @@ def _fetch_fulltext(aid: str, hint: dict[str, Any] | None = None) -> dict[str, A
                           title=_title_from_html(page) or result.get("title") or aid)
             result.pop("retry_after", None)
             html_ok = True
+        else:
+            try_pdf = True  # 网页版取到了但几乎没有字
     except ArxivError as exc:
-        if exc.status != 404:
-            retry = RETRY_TRANSIENT
+        if exc.status == 404:
+            try_pdf = True  # 没有网页版（较早的论文、只交了 PDF 的论文）
+        else:
+            # 网页版只是这次没取到（超时、5xx）：不取 PDF。PDF 抽出来的字没有表格、按版面断行，不能因为一次超时就永久存成正文。
+            retry, reason = RETRY_TRANSIENT, "html_failed"
+    if try_pdf and result.get("source") == "abstract":
+        text, pdf_title, why = _pdf_text(aid)
+        if text:
+            title = result.get("title") or ""
+            if not title or title == aid:
+                try:
+                    meta = papers([aid])
+                    title = meta[0]["title"] if meta else ""
+                except ArxivError:
+                    title = ""
+            result.update(source="pdf", text=text, tables=[], title=title or pdf_title or aid)
+            result.pop("retry_after", None)
+            html_ok = True
+        else:
+            reason = why
+            if why == "pdf_failed":
+                retry = RETRY_TRANSIENT
     if not html_ok and not (result.get("text") or "").strip() and not (hint and hint.get("summary")):
         meta = papers([aid])
         if not meta:
@@ -517,6 +573,7 @@ def _fetch_fulltext(aid: str, hint: dict[str, Any] | None = None) -> dict[str, A
         result.update(title=m["title"], text=m["summary"], url=m["url"], source="abstract", tables=[])
     if result["source"] == "abstract":
         result["retry_after"] = time.time() + retry
+        result["reason"] = reason
     _save(aid, result)
     return result
 
