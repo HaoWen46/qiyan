@@ -16,6 +16,7 @@ import datacite
 import interests
 import llm
 import memory
+import openalex
 import reading
 import store
 from limits import TTLCache
@@ -172,7 +173,9 @@ def prepare(s, deadline):
 
 def normalize(p):
     pid = str(p.get("id") or p.get("paper_id") or p.get("arxiv_id") or "")
-    if pid.startswith("local:") or not (arxiv.ID_RE.fullmatch(pid) or reading.OSF_KEY.fullmatch(pid) or biorxiv.is_id(pid)):
+    # 目录里有哪些来源，这里就认哪些：经济、医学方向的目录来自 OpenAlex（openalex:W…），漏了它这些方向的推荐里就只剩 arXiv
+    if pid.startswith("local:") or not (arxiv.ID_RE.fullmatch(pid) or reading.OSF_KEY.fullmatch(pid)
+                                        or biorxiv.is_id(pid) or openalex.is_id(pid)):
         return None
     if not p.get("title"):
         return None

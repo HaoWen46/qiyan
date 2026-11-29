@@ -180,6 +180,29 @@ def test_large_direction_includes_descendant_catalogues():
     assert AGENT["id"] in [v["id"] for v in rec.local_candidates(rec.snapshot(u, p))]
 
 
+def test_openalex_catalogue_papers_reach_the_recommendation(monkeypatch):
+    """经济、医学方向的目录来自 OpenAlex（id 形如 openalex:W…）。原来 normalize 只认 arXiv / OSF / bioRxiv 的 id，
+    这些论文进不了今日和研读的推荐（2026-11-29 三位经济学人设的学生一篇都没见到）。"""
+    oa = "openalex:W4393032989"
+    u, p, _ = user(goal="想读通胀和货币政策的实证论文")
+    store.set_trail(u, p, {"dir": "790", "dirs": ["790"], "sel": ["790"]})
+    store.put_paper_dir("790", oa, "oa-econ", 1, "openalex", "Global warming and heat extremes to enhance inflationary pressures",
+                        summary="We study how heat extremes raise inflation. " * 3, url="https://doi.org/10.1038/s43247-023-01173-x",
+                        published="2024-03-21")
+    got = {v["id"]: v for v in rec.local_candidates(rec.snapshot(u, p))}
+    assert got[oa]["source"] == "openalex" and got[oa]["url"].startswith("https://doi.org/")
+    assert rec.normalize({"id": "openalex:not-a-work", "title": "x"}) is None and rec.normalize({"id": "local:abc", "title": "x"}) is None
+
+    def rank(d):
+        ref = next(e for e in d["profile"] if e["key"] == "goal:reading")["id"]
+        return {"items": [{"id": oa, "evidence_refs": [ref], "paper_quote": "heat extremes raise inflation"}]}
+    model(monkeypatch, rank_override=rank)
+    monkeypatch.setattr(rec, "search", lambda *a: ([], ""))
+    out = rec.recommend(u, p, "read")
+    assert out["status"] == "personalized" and [v["id"] for v in out["items"]] == [oa]
+    assert out["items"][0]["url"] == "https://doi.org/10.1038/s43247-023-01173-x" and out["items"][0]["source"] == "openalex"
+
+
 def test_no_topic_basic_without_model_call(monkeypatch):
     u, p, f = user()
     store.update_fact(f.id, status="deleted")
