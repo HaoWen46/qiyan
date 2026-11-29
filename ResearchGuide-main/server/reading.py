@@ -522,14 +522,16 @@ def triage(uid: str, kit_id: str, arxiv_id: str, verdict: str, why: str, title: 
 
 # ---------- 阅读卡 ----------
 
+# hint 在表单里常显在栏名下面（不是输入框里的灰字：填了就没了）。栏名不动——工具包、验收、已交的卡都按 key 和栏名走；
+# 读者小组里急性子 3/3 看不懂「主张、证据、假设」，认真的问「主张」和「主张 · 原句」什么关系，所以每句都写成大白话、说清抄还是自己写；手机上一行约 21 个字，尽量不折行。
 CARD_FIELDS = [
-    {"key": "claim", "label": "主张", "own": True, "hint": "作者说自己做成了什么——用你自己的话，一两句"},
-    {"key": "claim_quote", "label": "主张 · 原句", "quote": True, "hint": "从原文里选一句作者原话作锚点"},
-    {"key": "evidence_quote", "label": "证据", "quote": True, "hint": "支撑主张的那句：哪张表、哪个数字"},
+    {"key": "claim", "label": "主张", "own": True, "hint": "作者说自己做成了什么，用你自己的话写"},
+    {"key": "claim_quote", "label": "主张 · 原句", "quote": True, "hint": "上面那条主张的原话：从原文抄一句，不用翻译"},
+    {"key": "evidence_quote", "label": "证据", "quote": True, "hint": "作者拿什么证明：从原文抄一句，比如带数字的"},
     {"key": "method", "label": "方法", "own": False, "hint": "怎么做的，一句"},
-    {"key": "assumption", "label": "假设", "own": True, "hint": "作者默认成立、但没检验的事"},
-    {"key": "limitation_quote", "label": "局限 · 原句", "quote": True, "hint": "必须出自论文的局限 / 讨论 / 结论段"},
-    {"key": "change", "label": "我会改什么", "own": True, "hint": "一句，你自己的：换数据、加对照、改指标……"},
+    {"key": "assumption", "label": "假设", "own": True, "hint": "作者没检验、直接当成对的事"},
+    {"key": "limitation_quote", "label": "局限 · 原句", "quote": True, "hint": "作者承认的不足：从局限、讨论或结论段抄一句"},
+    {"key": "change", "label": "我会改什么", "own": True, "hint": "换你来做会改哪里：换数据、加对照、改指标"},
 ]
 
 
