@@ -322,3 +322,24 @@ def test_abstract_only_results_are_stored_with_retry(monkeypatch):
     store.put_paper_text(OSF_ID, {**got, "retry_after": time.time() - 1})
     sources.fulltext(OSF_ID)
     assert calls == [OSF_ID, OSF_ID]  # 到期后再问
+
+
+def test_cached_abstract_keeps_its_reason(monkeypatch):
+    """只有摘要的记录从库里读出来时带着原因：论文页按它写「过十分钟重开会再取」还是「请到原文去读」。
+    原来 _shape 不带 reason，第一次打开有、锁没到期前再打开就没了。"""
+    calls = []
+
+    def fake(ref, timeout=40):
+        calls.append(ref)
+        return {"id": ref, "title": "t", "source": "abstract", "text": "abs", "url": "", "tables": [],
+                "retry_after": time.time() + 7 * 24 * 3600, "reason": "pdf_blocked"}
+
+    monkeypatch.setattr(osf, "fulltext", fake)
+    first = sources.fulltext(OSF_ID)
+    assert first["reason"] == "pdf_blocked"
+    again = sources.fulltext(OSF_ID)
+    assert calls == [OSF_ID]                       # 第二次没打上游，是从库里读的
+    assert again["source"] == "abstract" and again["reason"] == "pdf_blocked"
+    # 有正文的记录原因是空的
+    store.put_paper_text(OSF_ID, {"id": OSF_ID, "title": "t", "source": "pdf", "text": "正文" * 2000, "url": "", "tables": []})
+    assert sources.fulltext(OSF_ID)["reason"] == ""

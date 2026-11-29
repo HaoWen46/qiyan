@@ -5086,9 +5086,10 @@ async function renderRead() {
         });
         main.appendChild(kws);
       }
-      if (p.lib === "html" || p.lib === "abstract") {
+      // 正文从 PDF 取到的（PsyArXiv、OpenAlex、arXiv 没有网页版的）也是全文：原来外层只认 html / abstract，这类论文什么标都不显
+      if (p.lib === "html" || p.lib === "pdf" || p.lib === "abstract") {
         const badge = el("i", "kp-lib", (p.lib === "html" || p.lib === "pdf") ? "有全文" : "只有摘要");
-        badge.title = p.lib === "html" ? "全文已在站内，带读时引文可逐字核对" : "只取到摘要，引文题会改成用自己的话答";
+        badge.title = (p.lib === "html" || p.lib === "pdf") ? "全文已在站内，带读时引文可逐字核对" : "只取到摘要，引文题会改成用自己的话答";
         main.appendChild(badge);
       }
       if (c) {
@@ -5644,6 +5645,22 @@ let stopPaperSpy = null;
 let paperRenderEpoch = 0;
 
 /* 论文来源：按 ref 前缀推导标签和原文页（后端 sources.py 同一套规则）。local: 是本人导入的 PDF。 */
+// 只取到摘要时说清是哪一种（paper.reason，后端 arxiv.py / openalex.py / osf.py 写的）：这次没取下来的十分钟后重开会再取；
+// 其它几种七天内不会再试，直接让学生去原文读。人工学生工具层 server/mcp_student.py 的 _ABSTRACT_NOTES 照抄这几句，改这里要一起改。
+// 表放在函数里面：tools/verify 的渲染核对脚本按函数名把代码一个个取出来跑，取不到函数外面的常量。
+function abstractOnlyNote(reason) {
+  const notes = {
+    html_failed: "只取到摘要：这次正文没取下来，过十分钟重开这篇会再取",
+    pdf_failed: "只取到摘要：这次正文没取下来，过十分钟重开这篇会再取",
+    pdf_blocked: "只取到摘要：全文在出版方那边，站内取不到，请到原文去读",
+    no_pdf: "只取到摘要：这篇没有公开的全文可取",
+    pdf_too_big: "只取到摘要：这篇的 PDF 站内读不出正文，请到原文去读",
+    pdf_unreadable: "只取到摘要：这篇的 PDF 站内读不出正文，请到原文去读",
+    pdf_too_short: "只取到摘要：这篇的 PDF 站内读不出正文，请到原文去读",
+  };
+  return notes[reason] || "只取到摘要：正文引文核对不了，请先读原文";
+}
+
 function sourceLabel(aid) {
   const s = String(aid || "");
   if (s.startsWith("local:")) return "导入 PDF";
@@ -5749,7 +5766,7 @@ async function renderCard() {
   let absNote = "正文已取到，引文可逐字核对";
   if (isLocal) absNote = "你导入的 PDF · 只有你能看到";
   else if (paper.source === "pdf") absNote = "正文来自 PDF，引文可逐字核对";
-  else if (paper.source !== "html") absNote = "只取到摘要：正文引文核对不了，请先读原文";
+  else if (paper.source !== "html") absNote = abstractOnlyNote(paper.reason);
   const status = el("div", "ws-status");
   if (!isLocal && paperHome(aid, paper.url)) {
     status.appendChild(el("span", "", `<a href="${esc(paperHome(aid, paper.url))}" target="_blank" rel="noopener" title="${esc(aid)}">${esc(sourceLabel(aid))} 原文 ↗</a>`));
@@ -6300,7 +6317,7 @@ async function dailyBlock(seq) {
     row.appendChild(title);
     if (it.old) row.appendChild(el("i", "kp-lib", "较早论文 · 补充候选"));
     else if (!it.published) row.appendChild(el("i", "kp-lib", "发表时间待核对"));
-    if (it.lib === "html" || it.lib === "abstract") {
+    if (it.lib === "html" || it.lib === "pdf" || it.lib === "abstract") {
       row.appendChild(el("i", "kp-lib", (it.lib === "html" || it.lib === "pdf") ? "有全文" : "只有摘要"));
     }
     if (it.title_zh) {
