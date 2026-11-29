@@ -12,7 +12,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from limits import ReadLimitError, SizeLimitError, fetch, fetch_ranged
+from limits import ReadLimitError, SizeLimitError, fetch, fetch_ranged, refusal
 
 UA = "QiyanResearchGuide/1.0 (mailto:qiyan@local)"
 OSF = "https://api.osf.io/v2/preprints/"
@@ -190,6 +190,9 @@ def fulltext(pid: str, timeout: float = 40) -> dict[str, Any]:
             blob = _download(file_url, timeout)
         except SizeLimitError:
             blob, reason = b"", "pdf_too_big"  # 超过 10 MB：再取也一样，按没有正文算
+        except urllib.error.HTTPError as exc:
+            # 403 是不给下（撤稿、未公开），404 是文件没了：都按没有正文算；429、5xx 是这次没成
+            blob, reason = b"", {"blocked": "pdf_blocked", "gone": "no_pdf"}.get(refusal(exc.code), "pdf_failed")
         except Exception:
             blob, reason = b"", "pdf_failed"
         if blob:

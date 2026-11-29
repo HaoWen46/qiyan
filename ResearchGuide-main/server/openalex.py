@@ -18,7 +18,7 @@ import urllib.parse
 import urllib.request
 from typing import Any
 
-from limits import ReadLimitError, SizeLimitError, TTLCache, fetch, fetch_ranged
+from limits import ReadLimitError, SizeLimitError, TTLCache, fetch, fetch_ranged, refusal
 
 API = "https://api.openalex.org"
 MAILTO = (os.environ.get("OPENALEX_MAILTO") or "").strip()
@@ -30,6 +30,7 @@ TIMEOUT = 20
 MAX_BYTES = 5_000_000
 RETRY_NO_PDF = 7 * 24 * 3600
 RETRY_TRANSIENT = 600
+PDF_ANSWER = 10  # 后面还有别的存放处可试时，这一处的响应头最多等这么多秒
 
 _LOCK = threading.Lock()
 _LAST = [0.0]
@@ -84,8 +85,23 @@ def arxiv_id_of(w: dict[str, Any]) -> str:
     return m.group(1) if m else ""
 
 
+def oa_pdfs(w: dict[str, Any]) -> list[str]:
+    """能直接下的 PDF 地址，最多四个：OpenAlex 挑的那份（best_oa_location）在前，其余标了开放获取的存放处
+    （机构库、预印本库）在后。出版社站点常把程序挡在外面（2026-11-29 本机实测经济学 10 篇里 8 篇回 403），
+    同一篇在机构库的那份多半取得到。"""
+    best = w.get("best_oa_location")
+    out: list[str] = []
+    for loc in [best] + list(w.get("locations") or []):
+        if not isinstance(loc, dict) or not (loc is best or loc.get("is_oa")):
+            continue
+        u = str(loc.get("pdf_url") or "").strip()
+        if u.lower().startswith(("http://", "https://")) and u not in out:
+            out.append(u)
+    return out[:4]
+
+
 def entry(w: dict[str, Any]) -> dict[str, Any]:
-    """OpenAlex work → 和 arxiv._entries 同形的条目，外加 doi / venue / oa_pdf / lang / cited_by。"""
+    """OpenAlex work → 和 arxiv._entries 同形的条目，外加 doi / venue / oa_pdf / oa_pdfs / lang / cited_by。"""
     wid = str(w.get("id") or "").rsplit("/", 1)[-1].upper()
     aid = arxiv_id_of(w)
     loc = w.get("primary_location") or {}
@@ -105,6 +121,7 @@ def entry(w: dict[str, Any]) -> dict[str, Any]:
         "url": f"https://arxiv.org/abs/{aid}" if aid else url,
         "source": "arxiv" if aid else "openalex",
         "doi": doi, "venue": venue, "oa_pdf": str(oa.get("pdf_url") or "") if isinstance(oa, dict) else "",
+        "oa_pdfs": oa_pdfs(w),
         "lang": str(w.get("language") or ""), "cited_by": int(w.get("cited_by_count") or 0),
     }
 
@@ -196,34 +213,55 @@ def paper(pid: str) -> dict[str, Any] | None:
     return got[0] if got else None
 
 
+def _pdf_text(url: str, timeout: float, answer: float | None) -> tuple[str, str]:
+    """取一个 PDF 地址并抽字 → (正文, 原因)。正文非空就是成了；原因的取值见 fulltext。"""
+    try:
+        blob = fetch_ranged(url, {"User-Agent": UA, "Accept": "application/pdf,*/*"},
+                            timeout=timeout, max_bytes=10_000_000, answer=answer)
+    except SizeLimitError:
+        return "", "pdf_too_big"  # 超过 10 MB：再取也一样
+    except urllib.error.HTTPError as exc:
+        # 403 这类是对方不给程序下，404 是链接已经没了：都不是过十分钟就会好的事
+        return "", {"blocked": "pdf_blocked", "gone": "no_pdf"}.get(refusal(exc.code), "pdf_failed")
+    except Exception:
+        return "", "pdf_failed"
+    if not blob:
+        return "", "pdf_unreadable"  # 回了个空文件：和原来一样按没有正文算
+    import pdf as pdf_mod
+    try:
+        text = pdf_mod.extract_pdf(blob).get("text") or ""
+    except Exception as exc:
+        # 超页数、扫描件、要密码、回来的其实是网页：重下一遍结果一样；解析库没装是这台机器的事，过一会儿再试
+        return "", "pdf_failed" if "还没装" in str(exc) else "pdf_unreadable"
+    return (text, "") if len(text) > 2000 else ("", "pdf_too_short")
+
+
 def fulltext(pid: str, timeout: float = 40) -> dict[str, Any]:
     """{id, title, source: pdf|abstract, text, url, tables, retry_after}。语义同 arxiv.fulltext；不落库（sources 落）。
-    timeout 是下载 PDF 这一步的总时限。"""
+    timeout 是下载 PDF 这一步的总时限，几个存放处合用：按 oa_pdfs 的顺序一个个试，第一个取到正文的算数。
+    后面还有可试的时，这一处最多等 PDF_ANSWER 秒响应头；答上话了就让它用完剩下的时间。
+    没取到时 reason：no_pdf / pdf_blocked / pdf_too_big / pdf_unreadable / pdf_too_short 七天后再试；
+    只要有一处是这次没成（pdf_failed：超时、断线、5xx，或者时间用完没轮到）就十分钟后再试。"""
     aid = clean_id(pid)
     p = paper(aid)
     if not p:
         raise OpenAlexError(f"OpenAlex 上没有 {aid}", 404)
     base: dict[str, Any] = {"id": aid, "title": p.get("title") or aid, "source": "abstract",
                             "text": p.get("summary") or "", "url": p.get("url") or "", "tables": [], "retry_after": 0}
-    reason = "no_pdf"
-    if p.get("oa_pdf"):
-        try:
-            blob = fetch_ranged(p["oa_pdf"], {"User-Agent": UA, "Accept": "application/pdf,*/*"},
-                                timeout=timeout, max_bytes=10_000_000)
-        except SizeLimitError:
-            blob, reason = b"", "pdf_too_big"  # 超过 10 MB：再取也一样，按没有正文算
-        except Exception:
-            blob, reason = b"", "pdf_failed"
-        if blob:
-            import pdf as pdf_mod
-            try:
-                got = pdf_mod.extract_pdf(blob)
-                if len(got.get("text") or "") > 2000:
-                    return {**base, "source": "pdf", "text": got["text"]}
-                reason = "pdf_too_short"
-            except Exception as exc:
-                # 超页数、扫描件、要密码：重下一遍结果一样，按没有正文算；解析库没装是这台机器的事，过一会儿再试
-                reason = "pdf_failed" if "还没装" in str(exc) else "pdf_unreadable"
+    urls = list(p.get("oa_pdfs") or ([p["oa_pdf"]] if p.get("oa_pdf") else []))
+    deadline = time.monotonic() + timeout
+    reasons: list[str] = []
+    for n, url in enumerate(urls):
+        left = deadline - time.monotonic()
+        if left < 3:
+            reasons.append("pdf_failed")  # 时间用完没轮到
+            break
+        more = n < len(urls) - 1
+        text, why = _pdf_text(url, left, min(PDF_ANSWER, left) if more else None)
+        if text:
+            return {**base, "source": "pdf", "text": text}
+        reasons.append(why)
+    reason = "pdf_failed" if "pdf_failed" in reasons else (reasons[0] if reasons else "no_pdf")
     base["reason"] = reason
     base["retry_after"] = time.time() + (RETRY_TRANSIENT if reason == "pdf_failed" else RETRY_NO_PDF)
     return base

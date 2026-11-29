@@ -18,7 +18,7 @@ BLOB = bytes(range(256)) * 1200  # 307200 字节，每段内容都不一样，�
 
 
 class _Ranged(BaseHTTPRequestHandler):
-    """/file 认 Range；/moved 先 302 到 /file；/plain 不认 Range；每个请求记一笔。
+    """/file 认 Range；/moved 先 302 到 /file；/plain 不认 Range；/late 过 2.5 秒才应答；/drip 正文慢慢给；每个请求记一笔。
     stall 里登记的起点：第一次被要到时先睡 stall_s 秒（模拟一条卡住的连接），第二次起正常。"""
     hits: list[str] = []
     stall: set[int] = set()
@@ -39,11 +39,36 @@ class _Ranged(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
-        if self.path == "/plain" or not rng:
+        if self.path == "/late":            # 2.5 秒之后才开口；那时对方多半已经走了
+            time.sleep(2.5)
+            try:
+                self.send_response(200)
+                self.send_header("Content-Length", "0")
+                self.end_headers()
+            except OSError:
+                pass
+            return
+        if self.path == "/drip":            # 马上回响应头，正文分四次慢慢给（不认 Range）
             self.send_response(200)
             self.send_header("Content-Length", str(len(BLOB)))
             self.end_headers()
-            self.wfile.write(BLOB)
+            step = len(BLOB) // 4
+            try:
+                for i in range(0, len(BLOB), step):
+                    self.wfile.write(BLOB[i:i + step])
+                    self.wfile.flush()
+                    time.sleep(0.3)
+            except OSError:
+                pass
+            return
+        if self.path == "/plain" or not rng:
+            try:
+                self.send_response(200)
+                self.send_header("Content-Length", str(len(BLOB)))
+                self.end_headers()
+                self.wfile.write(BLOB)
+            except OSError:
+                pass
             return
         s, e = (int(x) for x in rng.split("=", 1)[1].split("-"))
         e = min(e, len(BLOB) - 1)
@@ -107,3 +132,24 @@ def test_size_and_time_limits(srv):
     with pytest.raises(limits.ReadLimitError) as exc:       # 每一段第一次都卡 5 秒：一秒的总时限到了就放弃
         limits.fetch_ranged(srv + "/file", timeout=1.0, max_bytes=1_000_000, workers=2, chunk=40_000)
     assert not isinstance(exc.value, limits.SizeLimitError) and time.monotonic() - t0 < 3
+
+
+def test_answer_limit_gives_up_on_a_host_that_does_not_answer(srv):
+    """调用方还有别的地址可试：这一处半秒没等到响应头就放弃，不等满总时限。"""
+    t0 = time.monotonic()
+    with pytest.raises(limits.ReadLimitError) as exc:
+        limits.fetch_ranged(srv + "/late", timeout=10, max_bytes=1_000_000, answer=0.5)
+    assert time.monotonic() - t0 < 2.0 and "没有等到响应" in str(exc.value)
+    assert not isinstance(exc.value, limits.SizeLimitError)
+
+
+def test_answer_limit_only_covers_the_response_headers(srv):
+    """响应头马上到、正文要一秒多：answer 不管正文，照常取完。"""
+    assert limits.fetch_ranged(srv + "/drip", timeout=10, max_bytes=1_000_000, answer=0.5) == BLOB
+    assert limits.fetch_ranged(srv + "/file", timeout=10, max_bytes=1_000_000, answer=0.5) == BLOB
+
+
+def test_refusal_classes():
+    assert [limits.refusal(c) for c in (401, 403, 451)] == ["blocked"] * 3
+    assert [limits.refusal(c) for c in (404, 410)] == ["gone"] * 2
+    assert [limits.refusal(c) for c in (429, 500, 502, 503)] == [""] * 4
