@@ -213,11 +213,23 @@ def local_candidates(s):
     return _dedup(papers, s["read_ids"])
 
 
+def _removed():
+    """arXiv 上已经撤下的论文：有人打开过，网页版和 PDF 都回 404（paper_text.reason = no_pdf），只剩一段摘要，
+    带读只能出 3 题、不算读完全文。不再推荐给别人。只看 arXiv 的行：OpenAlex 的 no_pdf 是「没有开放 PDF」，那些照常列。"""
+    try:
+        with store._conn() as c:
+            return {r[0] for r in c.execute("SELECT arxiv_id FROM paper_text WHERE source='abstract' AND reason='no_pdf' "
+                                            "AND arxiv_id GLOB '[0-9][0-9][0-9][0-9].[0-9]*'")}
+    except Exception:
+        return set()
+
+
 def _dedup(papers, exclude=()):
     found = {}
+    gone = _removed()
     for p in papers:
         p = normalize(p)
-        if not p or p["id"] in exclude:
+        if not p or p["id"] in exclude or p["id"] in gone:
             continue
         old = found.get(p["id"])
         if old is None or len(p["summary"]) > len(old["summary"]):

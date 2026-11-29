@@ -2111,7 +2111,7 @@ def papers_delete(arxiv_id: str, uid: str):
 
 @app.get("/api/papers/{arxiv_id}")
 async def paper_text(arxiv_id: str, request: Request):
-    """论文正文（arXiv HTML 版，取不到则只有摘要）。只读、缓存。"""
+    """论文正文（arXiv 网页版；没有网页版取 PDF 抽字；都取不到则只有摘要）。只读、缓存。"""
     if reading.arxiv.is_local(arxiv_id):
         uid = auth.me(request)
         paper = store.get_user_paper(uid, arxiv_id)

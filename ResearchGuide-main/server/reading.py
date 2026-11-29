@@ -141,7 +141,7 @@ def warm_targets() -> list[tuple[str, bool, dict]]:
                     continue
                 out.append((aid, True, hint))
                 continue
-            if row.get("source") == "abstract" and time.time() < float(row.get("retry_after") or 0):
+            if sources.abstract_locked(aid, row):
                 continue
         out.append((aid, pinned, hint))
     return out

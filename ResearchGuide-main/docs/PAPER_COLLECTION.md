@@ -88,7 +88,7 @@ CREATE INDEX idx_paper_dir_paper ON paper_dir(paper_id);
 
 ### 4.2 沿用
 
-- `paper_text`：正文。目录里要带读的那 8 篇 `pinned=1`。OSF 没有 arXiv HTML 时：能抽 HTML/PDF 就写 `source=html|pdf`，否则 `source=abstract` 并如实标注，**仍计目录定额，不计正文定额**。
+- `paper_text`：正文。目录里要带读的那 8 篇 `pinned=1`。OSF 没有 arXiv HTML 时：能抽 HTML/PDF 就写 `source=html|pdf`，否则 `source=abstract` 并如实标注，**仍计目录定额，不计正文定额**。只有摘要的行在 `reason` 列记原因（`no_pdf` / `pdf_blocked` / `pdf_too_big` / `pdf_unreadable` / `pdf_too_short` 七天后再试，`pdf_failed` / `html_failed` 十分钟后再试）。
 - `paper_zh`：标题机翻 + 关键词，走现有 `*xlate` 额度，失败留空。
 - `paper_pool`：今日「最近新论文」继续用，不和经典目录混。
 

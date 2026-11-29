@@ -554,6 +554,8 @@ _MIGRATIONS: list[tuple[str, str, str]] = [
     ("drafts", "rev", "ALTER TABLE drafts ADD COLUMN rev INTEGER NOT NULL DEFAULT 0"),
     # 管理员：用 ADMIN_TOKEN 当邀请码注册出来的账号（页面多「监测」入口）
     ("users", "is_admin", "ALTER TABLE users ADD COLUMN is_admin INTEGER NOT NULL DEFAULT 0"),
+    # 只有摘要时为什么没有正文（no_pdf / pdf_blocked / pdf_failed / html_failed …）；有正文的行是空串
+    ("paper_text", "reason", "ALTER TABLE paper_text ADD COLUMN reason TEXT NOT NULL DEFAULT ''"),
 ]
 
 # 依赖补出来的列，必须在补列之后建
@@ -2023,7 +2025,7 @@ def get_paper_text(aid: str) -> dict[str, Any] | None:
     return {
         "id": row["arxiv_id"], "title": row["title"], "source": row["source"], "text": row["text"],
         "url": row["url"], "tables": tables, "retry_after": row["retry_after"],
-        "sha": row["sha"], "pinned": row["pinned"], "fetched_at": row["fetched_at"],
+        "sha": row["sha"], "pinned": row["pinned"], "fetched_at": row["fetched_at"], "reason": row["reason"],
     }
 
 
@@ -2039,12 +2041,13 @@ def put_paper_text(aid: str, result: dict[str, Any], pinned: bool = False, force
                 c.execute("UPDATE paper_text SET pinned=1 WHERE arxiv_id=?", (aid,))
             return
         c.execute(
-            "INSERT OR REPLACE INTO paper_text(arxiv_id, sha, source, title, url, text, tables, retry_after, bytes, pinned, fetched_at) "
-            "VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+            "INSERT OR REPLACE INTO paper_text(arxiv_id, sha, source, title, url, text, tables, retry_after, bytes, pinned, fetched_at, reason) "
+            "VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
             (aid, result.get("sha") or hashlib.sha256(text.encode("utf-8")).hexdigest()[:16],
-             result.get("source") or "abstract", result.get("title") or "",
+             new_src, result.get("title") or "",
              result.get("url") or "", text, blob, float(result.get("retry_after") or 0),
-             len(text.encode("utf-8")), keep_pin, now_iso()),
+             len(text.encode("utf-8")), keep_pin, now_iso(),
+             str(result.get("reason") or "")[:40] if new_src == "abstract" else ""),
         )
         cap = int(os.environ.get("ARXIV_CACHE_MAX_BYTES") or (100 * 1024 * 1024))
         max_files = int(os.environ.get("ARXIV_CACHE_MAX_FILES") or 2000)

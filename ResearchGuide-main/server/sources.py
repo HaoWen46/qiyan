@@ -93,6 +93,13 @@ def has_fulltext(row: dict[str, Any] | None) -> bool:
     return bool(row) and row.get("source") in ("html", "pdf") and bool(row.get("text"))
 
 
+def abstract_locked(ref: str, row: dict[str, Any] | None) -> bool:
+    """库里这份只有摘要、还没到重试时间（预热据此跳过）。arXiv 的旧行另有一条：见 arxiv.locked。"""
+    if kind(ref) == "arxiv":
+        return arxiv.locked(row)
+    return bool(row) and row.get("source") == "abstract" and time.time() < float(row.get("retry_after") or 0)
+
+
 def _shape(row: dict[str, Any], ref: str) -> dict[str, Any]:
     return {"id": ref, "title": row.get("title") or ref, "source": row.get("source") or "abstract",
             "text": row.get("text") or "", "url": row.get("url") or "", "tables": row.get("tables") or [],
