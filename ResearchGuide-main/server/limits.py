@@ -120,6 +120,7 @@ class _Watch:
     def __init__(self, deadline: float, idle: float | None = None) -> None:
         self.deadline = deadline
         self.idle = idle
+        self.head_deadline: float | None = None  # 还没等到响应头时的时限（fetch_meta 的 head）；等到了置回 None
         self.killed = False
         self.done = False
         self._dups: list[socket.socket] = []
@@ -134,7 +135,11 @@ class _Watch:
         left = self.left()
         if left <= 0:
             raise ReadLimitError("超过总时限")
-        return _resolve(host, port, min(left, self.idle) if self.idle else left)
+        wait = min(left, self.idle) if self.idle else left
+        if self.head_deadline is not None:
+            # 看门狗只关得了 socket，打断不了解析：响应头的时限要在这里自己算进去（重定向到新主机时也一样）
+            wait = min(wait, max(0.01, self.head_deadline - time.monotonic()))
+        return _resolve(host, port, wait)
 
     def adopt(self, sock: socket.socket) -> None:
         """登记原 socket 和副本。TLS 包装会摘走原对象，副本指向同一条连接；
@@ -269,6 +274,17 @@ class _Watchdog:
                 watch.kill()
 
 
+class _Head:
+    """响应头的时限：到点还没等到响应头，就关掉这次请求的连接；等到了（done）就不管，正文归总时限。"""
+
+    def __init__(self, watch: _Watch, deadline: float) -> None:
+        self.watch, self.deadline, self.done = watch, deadline, False
+
+    def kill(self) -> None:
+        if not self.watch.done:
+            self.watch.kill()
+
+
 _WATCHDOG = _Watchdog()
 
 
@@ -279,14 +295,22 @@ def fetch(req: urllib.request.Request, *, timeout: float, max_bytes: int, idle: 
 
 
 def fetch_meta(req: urllib.request.Request, *, timeout: float, max_bytes: int,
-               idle: float | None = None) -> tuple[bytes, int, Any, str]:
-    """同 fetch，另外带回 (状态码, 响应头, 跟完重定向之后的地址)。"""
+               idle: float | None = None, head: float | None = None) -> tuple[bytes, int, Any, str]:
+    """同 fetch，另外带回 (状态码, 响应头, 跟完重定向之后的地址)。
+    给了 head：响应头（跟完重定向）最多等这么多秒，到点按超时算；等到之后正文仍归 timeout。"""
     deadline = time.monotonic() + timeout
     watch = _Watch(deadline, idle)
     opener = urllib.request.build_opener(_HTTP(watch), _HTTPS(watch))
     _WATCHDOG.add(watch)
+    answered = _Head(watch, time.monotonic() + head) if head and head < timeout else None
+    if answered:
+        watch.head_deadline = answered.deadline
+        _WATCHDOG.add(answered)
     try:
         with opener.open(req, timeout=min(timeout, idle) if idle else timeout) as resp:
+            if answered:
+                answered.done = True
+                watch.head_deadline = None
             body = read_limited(resp, max_bytes, deadline, idle)
             meta = (int(getattr(resp, "status", 0) or 0), resp.headers, str(resp.geturl() or req.full_url))
         if watch.killed:
@@ -296,28 +320,43 @@ def fetch_meta(req: urllib.request.Request, *, timeout: float, max_bytes: int,
     except (urllib.error.HTTPError, ReadLimitError):
         raise
     except (OSError, http.client.HTTPException) as exc:
+        if answered and not answered.done and time.monotonic() < deadline and (
+                watch.killed or time.monotonic() >= answered.deadline):
+            raise ReadLimitError(f"{head:g} 秒没有等到响应") from exc
         _translate(exc, watch, deadline)
     finally:
         watch.done = True
+        if answered:
+            answered.done = True
         watch.close()
+
+
+def refusal(code: int) -> str:
+    """下载文件时的 HTTP 错误归哪一类：'blocked'（401/403/451：对方不给程序下，过十分钟再试也一样）、
+    'gone'（404/410：没有这个文件）、''（其余，429 和 5xx 在内：这次没成，过一会儿再试）。"""
+    if code in (401, 403, 451):
+        return "blocked"
+    return "gone" if code in (404, 410) else ""
 
 
 _RANGE_RE = re.compile(r"bytes\s+(\d+)-(\d+)/(\d+)")
 
 
 def fetch_ranged(url: str, headers: dict[str, str] | None = None, *, timeout: float, max_bytes: int,
-                 workers: int = 12, chunk: int = 64 * 1024, idle: float = 12.0) -> bytes:
+                 workers: int = 12, chunk: int = 64 * 1024, idle: float = 12.0,
+                 answer: float | None = None) -> bytes:
     """大文件分段并行取。单条连接很慢的主机（2026-11-29 本机实测 OSF 的 PDF 存储每条连接 4–16 KB/s，
     1.7 MB 单连接要四分钟；8 条并行约 40 秒，16 条约 30 秒）靠这个才取得完。
     先带 Range 问一个字节：跟完重定向、从 Content-Range 拿到总长度；正文各段进队列，几个线程各领一段，
     队列空了的线程去重做跑得最久的那一段（谁先回来用谁的），一条卡住的连接拖不住整份文件。
-    对方不认 Range（回 200）时那一问拿到的就是整份，按普通下载返回。总时限同 fetch；超过字节上限抛 SizeLimitError。"""
+    对方不认 Range（回 200）时那一问拿到的就是整份，按普通下载返回。总时限同 fetch；超过字节上限抛 SizeLimitError。
+    answer：第一问的响应头最多等这么多秒（调用方还有别的地址可试时用，不让一个不应答的主机占满总时限）。"""
     deadline = time.monotonic() + timeout
     base = dict(headers or {})
     # 第一问只要一个字节：重定向链上的第一条连接最慢（实测带 128 KB 要 22 秒），正文留给并行的那几条
     first, status, hdrs, final = fetch_meta(
         urllib.request.Request(url, headers={**base, "Range": "bytes=0-0"}),
-        timeout=timeout, max_bytes=max_bytes, idle=idle)
+        timeout=timeout, max_bytes=max_bytes, idle=idle, head=answer)
     m = _RANGE_RE.search(str((hdrs.get("Content-Range") if hdrs is not None else "") or ""))
     if status != 206 or not m or int(m.group(1)) != 0 or len(first) != 1:
         return first  # 不认 Range：这就是整份

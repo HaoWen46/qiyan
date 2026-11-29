@@ -156,6 +156,89 @@ def test_fulltext_pdf_then_abstract(monkeypatch):
     assert exc.value.status == 404
 
 
+def test_oa_pdfs_lists_every_open_copy_best_first():
+    locs = [{"pdf_url": "https://pub.test/paper.pdf", "is_oa": True},      # 和 best 是同一份：不重复
+            {"pdf_url": "https://repo.test/a.pdf", "is_oa": True},
+            {"pdf_url": "https://closed.test/b.pdf", "is_oa": False},      # 没标开放获取的不碰
+            {"pdf_url": "ftp://x.test/c.pdf", "is_oa": True},              # 只认 http(s)
+            {"landing_page_url": "https://repo2.test/", "is_oa": True},    # 只有落地页、没有 PDF 地址
+            {"pdf_url": "https://repo3.test/d.pdf", "is_oa": True}, {"pdf_url": "https://repo4.test/e.pdf", "is_oa": True},
+            {"pdf_url": "https://repo5.test/f.pdf", "is_oa": True}]
+    assert openalex.oa_pdfs(_work(locations=locs)) == [
+        "https://pub.test/paper.pdf", "https://repo.test/a.pdf", "https://repo3.test/d.pdf", "https://repo4.test/e.pdf"]
+    # OpenAlex 没挑出 best 的 PDF、机构库那份有：以前按「没有 PDF」算
+    got = openalex.entry(_work(oa_pdf="", locations=locs[1:2]))
+    assert got["oa_pdf"] == "" and got["oa_pdfs"] == ["https://repo.test/a.pdf"]
+    assert openalex.entry(_work(oa_pdf=""))["oa_pdfs"] == []
+
+
+def _copies(monkeypatch, plan, locations):
+    """fetch_ranged 按地址回 plan 里的东西（异常就抛）；记下每次的 (地址, answer)。回来的不是 %PDF 开头就当解析失败。"""
+    import pdf as pdf_mod
+    seen = []
+
+    def ranged(url, headers=None, **kw):
+        seen.append((url, kw.get("answer")))
+        got = plan[url]
+        if isinstance(got, BaseException):
+            raise got
+        return got
+    openalex._CACHE = type(openalex._CACHE)(3600, 256)
+    monkeypatch.setattr(openalex, "fetch", _fake_fetch([], [_work(locations=locations)]))
+    monkeypatch.setattr(openalex, "fetch_ranged", ranged)
+    monkeypatch.setattr(pdf_mod, "extract_pdf", lambda blob: {"text": "1 Introduction\n" + "x " * 1500} if blob.startswith(b"%PDF")
+                        else (_ for _ in ()).throw(pdf_mod.PdfError("不是 PDF")))
+    return seen
+
+
+def _http(code):
+    return urllib.error.HTTPError("https://x.test/", code, "x", {}, None)
+
+
+def test_fulltext_tries_the_other_open_copies_when_the_first_refuses(monkeypatch):
+    """出版社那份回 403、第二处回来的是网页、第三处是真 PDF：取第三处的；前两处只等 PDF_ANSWER 秒响应头，最后一处不限。"""
+    import limits
+    pub, repo, repo2 = "https://pub.test/paper.pdf", "https://repo.test/a.pdf", "https://repo2.test/b.pdf"
+    locs = [{"pdf_url": repo, "is_oa": True}, {"pdf_url": repo2, "is_oa": True}]
+    seen = _copies(monkeypatch, {pub: _http(403), repo: b"<html>challenge</html>", repo2: b"%PDF-1.7 real"}, locs)
+    got = openalex.fulltext("openalex:W1")
+    assert got["source"] == "pdf" and len(got["text"]) > 2000
+    assert seen == [(pub, openalex.PDF_ANSWER), (repo, openalex.PDF_ANSWER), (repo2, None)]
+    # 第一处就取到：后面的不碰
+    seen = _copies(monkeypatch, {pub: b"%PDF-1.7 real"}, locs)
+    assert openalex.fulltext("openalex:W1")["source"] == "pdf" and [u for u, _ in seen] == [pub]
+    # 处处都是「再试也一样」：七天后再说，原因取第一处的
+    seen = _copies(monkeypatch, {pub: _http(403), repo: _http(404), repo2: b"<html>"}, locs)
+    got = openalex.fulltext("openalex:W1")
+    assert got["source"] == "abstract" and got["reason"] == "pdf_blocked" and got["retry_after"] > time.time() + 3600
+    assert len(seen) == 3
+    # 有一处只是这次没成（超时）：十分钟后再试
+    seen = _copies(monkeypatch, {pub: _http(403), repo: limits.ReadLimitError("10 秒没有等到响应"), repo2: _http(410)}, locs)
+    got = openalex.fulltext("openalex:W1")
+    assert got["reason"] == "pdf_failed" and got["retry_after"] < time.time() + 3600 and len(seen) == 3
+    # 时间不够轮到任何一处：也是这次没成，一处都不去问
+    seen = _copies(monkeypatch, {}, locs)
+    got = openalex.fulltext("openalex:W1", timeout=2)
+    assert got["reason"] == "pdf_failed" and seen == []
+
+
+def test_fulltext_download_refusals_are_not_retried_every_ten_minutes(monkeypatch):
+    """只有一处、对方不给程序下（401/403/451）或链接没了（404/410）：按没有正文算；429 和 5xx 才是过一会儿再试。"""
+    pub = "https://pub.test/paper.pdf"
+    for code, reason in ((401, "pdf_blocked"), (403, "pdf_blocked"), (451, "pdf_blocked"), (404, "no_pdf"), (410, "no_pdf")):
+        seen = _copies(monkeypatch, {pub: _http(code)}, None)
+        got = openalex.fulltext("openalex:W1")
+        assert got["source"] == "abstract" and got["reason"] == reason, code
+        assert got["retry_after"] > time.time() + 3600 and seen == [(pub, None)], code
+    for code in (429, 500, 503):
+        _copies(monkeypatch, {pub: _http(code)}, None)
+        got = openalex.fulltext("openalex:W1")
+        assert got["reason"] == "pdf_failed" and got["retry_after"] < time.time() + 3600, code
+    _copies(monkeypatch, {pub: b""}, None)   # 空文件：重取也一样
+    got = openalex.fulltext("openalex:W1")
+    assert got["reason"] == "pdf_unreadable" and got["retry_after"] > time.time() + 3600
+
+
 def test_upstream_status_is_kept(monkeypatch):
     monkeypatch.setattr(openalex, "fetch", _fake_fetch([], status=429))
     with pytest.raises(openalex.OpenAlexError) as exc:

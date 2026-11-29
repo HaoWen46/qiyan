@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import sys
 import time
+import urllib.error
 from pathlib import Path
 
 import pytest
@@ -252,6 +253,19 @@ def test_osf_pdf_failure_is_retried_soon_but_unreadable_pdf_is_not(monkeypatch):
     monkeypatch.setattr(osf, "fetch_ranged", big)
     got = osf.fulltext("psyarxiv:btvr8")
     assert got["reason"] == "pdf_too_big" and got["retry_after"] == 0
+
+    def refuse(code):
+        def fake(url, headers=None, **kw):
+            raise urllib.error.HTTPError(url, code, "x", {}, None)
+        return fake
+    # 文件不给下（403）或没了（404）：十分钟后再试也一样；503 是这次没成
+    for code, reason in ((403, "pdf_blocked"), (404, "no_pdf")):
+        monkeypatch.setattr(osf, "fetch_ranged", refuse(code))
+        got = osf.fulltext("psyarxiv:btvr8")
+        assert got["source"] == "abstract" and got["reason"] == reason and got["retry_after"] == 0, code
+    monkeypatch.setattr(osf, "fetch_ranged", refuse(503))
+    got = osf.fulltext("psyarxiv:btvr8")
+    assert got["reason"] == "pdf_failed" and got["retry_after"] > time.time() + 60
 
     monkeypatch.setattr(osf, "fetch_ranged", lambda url, headers=None, **kw: b"%PDF-1.4 fake")
     monkeypatch.setattr(pdf_mod, "extract_pdf", lambda blob: (_ for _ in ()).throw(pdf_mod.PdfError("超过 80 页")))
