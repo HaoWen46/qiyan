@@ -34,6 +34,7 @@ SERVER = {"name": "researchguide-student", "version": "0.1.0"}
 NAV = ["今日", "研读", "项目", "我的", "对话"]
 SESSION_TTL = 6 * 3600
 PAPER_HEAD, PASSAGE_MAX = 1500, 3000  # 论文页显示开头多少字；带读每题带上那一节原文的前多少字
+PASSAGE_STEP = PASSAGE_MAX - 200      # 「往下看原文」一次往后挪多少字：和上一屏重叠 200 字，压在分界上的句子两屏里总有一屏是完整的
 
 
 # ---------------- operator 令牌 ----------------
@@ -166,6 +167,8 @@ class Student:
         self.kit = ""
         self.tutor: dict = {}
         self.shown_station = ""
+        self.passage_station = ""  # 正在看哪一节的原文
+        self.passage_at = 0        # 从这一节的第几个字开始显示（「往下看原文」往后挪）
         self.tutor_aid = ""
         self.card: dict = {}
         self.kit_spec: dict = {}
@@ -725,8 +728,8 @@ class Tools:
         return next((q for q in qs if (q.get("status") or "pending") == "pending"), None)
 
     def _station_text(self, q: dict) -> tuple[str, str, int]:
-        """这道题问的那一节原文。页面上论文全文就在题目旁边，点「看原文这一节」滚到那一节（web/js/app.js tutorPanel）；
-        这里给那一节开头 PASSAGE_MAX 字，返回 (节名, 原文, 这一节没显示的字数)。"""
+        """这道题问的那一节原文。页面上论文全文就在题目旁边，点「看原文这一节」滚到那一节、可以一直往下滚（web/js/app.js tutorPanel）；
+        这里一屏给 PASSAGE_MAX 字，从 s.passage_at 起（换了一节就回到开头），返回 (节名, 原文, 这一屏之后这一节还剩多少字)。"""
         s = self.s
         text = str(s.paper.get("text") or "")
         sts = [x for x in ((s.tutor or {}).get("stations") or []) if isinstance(x, dict)]
@@ -736,8 +739,19 @@ class Tools:
         start = max(0, int(st.get("start") or 0))
         later = sorted(int(x.get("start") or 0) for x in sts if int(x.get("start") or 0) > start)
         end = later[0] if later else len(text)
-        shown = text[start:min(end, start + PASSAGE_MAX)].strip()
-        return str(st.get("label") or st.get("key") or ""), shown, max(0, end - start - PASSAGE_MAX)
+        key = str(q.get("station") or "")
+        if s.passage_station != key:
+            s.passage_station, s.passage_at = key, 0
+        s.passage_at = min(max(0, s.passage_at), max(0, end - start - 1))
+        a = start + s.passage_at
+        shown = text[a:min(end, a + PASSAGE_MAX)].strip()
+        return str(st.get("label") or st.get("key") or ""), shown, max(0, end - a - PASSAGE_MAX)
+
+    def _passage_move(self, to: int) -> str:
+        """「往下看原文 / 回到这一节开头」：页面上是滚动，这里是换一屏。"""
+        self.s.passage_at = max(0, to)
+        self._tutor_screen(full=True)
+        return ""
 
     def _tutor_screen(self, full: bool = False) -> str:
         s = self.s
@@ -748,10 +762,16 @@ class Tools:
             lines.append(f"第 {min(int(t['cur']) + 1, int(t['total']))} / {t['total']} 题")
         if t.get("note") or t.get("notice"):
             lines.append(str(t.get("note") or t.get("notice")))
+        rest = 0
         if q:
             label, passage, rest = self._station_text(q)
+            at = s.passage_at
             if passage and (full or s.shown_station != str(q.get("station") or "")):
-                lines.append(f"—— 原文「{label}」这一节" + (f"（开头 {PASSAGE_MAX} 字，后面还有 {rest} 字没显示）" if rest else "") + " ——")
+                if at:
+                    span = f"（从这一节第 {at + 1} 字起" + (f"，后面还有 {rest} 字，按「往下看原文」接着看）" if rest else "，到这一节末尾）")
+                else:
+                    span = f"（开头 {PASSAGE_MAX} 字，后面还有 {rest} 字，按「往下看原文」接着看）" if rest else ""
+                lines.append(f"—— 原文「{label}」这一节{span} ——")
                 lines.append(passage)
                 lines.append("—— 原文到这里 ——")
                 s.shown_station = str(q.get("station") or "")
@@ -778,7 +798,9 @@ class Tools:
         s.input_hint = "把你的回答写出来（可以说不知道）"
         # 和页面一样：答错过一次（或这题本来就可跳）才有「跳过」
         can_skip = bool(q) and (bool(q.get("skippable")) or int(q.get("attempts") or 0) >= 1)
-        s.buttons = self._nav_buttons(([("跳过这题", lambda: self._answer_tutor("", True))] if can_skip else []) + [("交卷", self._finish_tutor),
+        scroll = ([("往下看原文", lambda: self._passage_move(s.passage_at + PASSAGE_STEP))] if q and rest else []) + \
+                 ([("回到这一节开头", lambda: self._passage_move(0))] if q and s.passage_at else [])
+        s.buttons = self._nav_buttons(scroll + ([("跳过这题", lambda: self._answer_tutor("", True))] if can_skip else []) + [("交卷", self._finish_tutor),
                                        ("返回论文", lambda: self._open_paper(s.papers.index(next((p for p in s.papers if str(p.get('arxiv_id') or p.get('id') or p.get('paper_id')) == s.paper.get('id')), s.papers[0])) + 1) if s.papers else "")])
         return ""
 

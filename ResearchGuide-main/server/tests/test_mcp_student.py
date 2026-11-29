@@ -473,10 +473,31 @@ def test_tutor_screen_shows_the_section_the_question_is_about(client):
                               {"key": "exp", "label": "实验", "start": 4113}]}
     t._tutor_screen()
     body = t.s.body
-    assert "—— 原文「方法」这一节（开头 3000 字，后面还有 1013 字没显示） ——" in body
+    assert "—— 原文「方法」这一节（开头 3000 字，后面还有 1013 字，按「往下看原文」接着看） ——" in body
     assert "METHOD-START" in body and "ABSTRACT" not in body and "EXP-START" not in body
     assert body.index("METHOD-START") < body.index("问题（q1）")
-    assert "跳过这题" not in [lab for lab, _ in t.s.buttons] and "交卷" in [lab for lab, _ in t.s.buttons]
+    labels = [lab for lab, _ in t.s.buttons]
+    assert "跳过这题" not in labels and "交卷" in labels and "往下看原文" in labels and "回到这一节开头" not in labels
+    # 页面上原文可以一直往下滚；这里按「往下看原文」换下一屏（和上一屏重叠 200 字），看到这一节末尾为止，不越到下一节
+    t.s.paper["text"] = text = "ABSTRACT " + "a" * 91 + "METHOD-START " + "m" * 3500 + " TAIL-OF-METHOD " + "m" * 484 + "EXP-START tail"
+    out = t.press("往下看原文")
+    assert "—— 原文「方法」这一节（从这一节第 2801 字起，到这一节末尾） ——" in out["text"]
+    assert "TAIL-OF-METHOD" in out["text"] and "METHOD-START" not in out["text"] and "EXP-START" not in out["text"]
+    assert "问题（q1）" in out["text"]
+    labels = [lab for lab, _ in t.s.buttons]
+    assert "往下看原文" not in labels and "回到这一节开头" in labels
+    out = t.press("回到这一节开头")
+    assert "METHOD-START" in out["text"] and "TAIL-OF-METHOD" not in out["text"] and t.s.passage_at == 0
+    t.press("往下看原文")
+    assert t.s.passage_at == 2800
+    # 换到别的节的题：从那一节开头看起
+    t.s.tutor["slots"].append({"qid": "q3", "station": "abstract", "question": "摘要说了什么？", "attempts": 0})
+    t.s.tutor["cur"], t.s.tutor["total"] = 2, 3
+    t._tutor_screen()
+    assert "—— 原文「摘要」这一节 ——" in t.s.body and "ABSTRACT" in t.s.body and t.s.passage_at == 0
+    t.s.tutor["cur"], t.s.tutor["total"] = 0, 2
+    t.s.tutor["slots"].pop()
+    t._tutor_screen()
     # 同一节的下一题：不再重复整段原文，说一声怎么再看；这题答错过一次，可以跳
     t.s.tutor["cur"] = 1
     t._tutor_screen()
