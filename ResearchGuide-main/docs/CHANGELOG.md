@@ -6,6 +6,12 @@
 
 ---
 
+## [2026-12-20] [FIX] 换库登录提示的前端测试把时钟定住（主分支从 12-01 起一直红）
+
+- 变更内容：页面只在 2026-12-01 前挂「换过数据库，账号需要重新注册」的标记（`web/js/app.js` `boot` 里写死的日期）。`tools/verify/verify_frontend_state.js` 的 `login-reset-hint` 用真实时间跑，所以 `tests/test_frontend_state.py::test_login_reset_hint_and_timeout` 从 12 月 1 日起每次都失败，所有 PR 的 CI 也跟着红。现在测试把时钟定在 11-30 23:00 验「会挂」，再定在 12-01 00:00:01 验「不再挂、仍清会话回登录页」。产品代码没动。
+- 影响模块：`tools/verify/verify_frontend_state.js`（只动测试）。
+- 验证：`node tools/verify/verify_frontend_state.js login-reset-hint` 全部通过；全量测试两个 Python 版本都过。
+
 ## [2026-11-29] [FIX] PDF 全文的论文在列表里也标「有全文」；只取到摘要时说清是哪一种；人工学生工具层照页面印这两处
 
 - 变更内容：（1）页面列表：今日 / 研读每篇论文后面的「有全文 / 只有摘要」，外层条件原来只认 html 和 abstract，正文从 PDF 取到的论文（PsyArXiv、OpenAlex、arXiv 没有网页版的那些）什么都不标；现在标「有全文」。（2）论文页：标题下面那句「只取到摘要：正文引文核对不了，请先读原文」按 `paper.reason` 分开说——这次没取下来的（`html_failed` / `pdf_failed`）写「这次正文没取下来，过十分钟重开这篇会再取」；出版方不给取的（`pdf_blocked`）、没有公开全文的（`no_pdf`）、PDF 读不出字的（`pdf_too_big` / `pdf_unreadable` / `pdf_too_short`）各说各的，让学生去原文读；没有 reason 的老记录照旧。OSF / OpenAlex 的摘要记录从库里读出来时原来不带 reason（`server/sources.py` `_shape`），第一次打开有、之后再打开就退回笼统的那句；现在带上（自动审查指出的）。（3）人工学生工具层（`server/mcp_student.py`）：今日 / 研读列表照页面印〔有全文〕〔只有摘要〕（没取过正文的不标）；论文页印页面那一句；带节点的推荐方向那一行不再印老代码（印了学生就照着敲 `choose_direction econ`，落到默认节点）；只推荐了细一级节点时「其它方向」里仍列出大方向；`tools/synthetic/student_prompt.txt` 和 `docs/agents/STUDENT_AGENT.md` 里 `choose_direction` 的说明改成「冒号后面的字，名字或代码」。界面版本 w119 → w120。
