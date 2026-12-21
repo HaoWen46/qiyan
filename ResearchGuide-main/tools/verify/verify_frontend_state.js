@@ -1145,8 +1145,9 @@ function l03Unauth() { const e = new Error("用户名或密码不对"); e.status
 async function loginResetHint() {
   console.log("=== L03 换库后登录页说清「账号需要重新注册」 ===");
   const HINT = "登录已失效且这个账号现在不存在：服务器在 2026-10-18 更换过数据库，之前的账号需要重新注册（用户名可以沿用）。如果你刚才只是密码输错，再试一次即可。";
-  // boot：/api/auth/me 401 → 记下标记与被清掉的 uid
-  {
+  // boot：/api/auth/me 401 → 记下标记与被清掉的 uid。页面只在 2026-12-01 前挂这个标记（文案写死了 10-18 换库），
+  // 所以这里把时钟定住：不定住的话这条从 12 月 1 日起天天红。
+  const bootAt = async (iso) => {
     const localStorage = r6Storage();
     localStorage.setItem("rg_uid", "u-old"); localStorage.setItem("rg_token", "t-old");
     const S = { uid: "u-old", token: "t-old" };
@@ -1156,17 +1157,29 @@ async function loginResetHint() {
       if (url === "/api/health") return {};
       return null;
     };
+    const fixed = Date.parse(iso);
+    class FixedDate extends Date { static now() { return fixed; } }
     const src = ["boot", "clearSession", "clearLocalDrafts", "sessionGoneMsg"].map((n) => extract(appSrc, n)).join("\n");
     const f = new Function("S", "api", "localStorage", "sessionStorage", "applyLlmPill", "applyPaths", "buildTutorials",
-      "setSession", "loadPrefs", "ensurePortrait", "toast", "reloadInto",
+      "setSession", "loadPrefs", "ensurePortrait", "toast", "reloadInto", "Date",
       "let directionEpoch = 0;\n" + src + "; return { boot };");
     const noop = () => {};
     const { boot: realBoot } = f(S, api, localStorage, r6Storage(), noop, noop, noop, noop, async () => {}, async () => {},
-      noop, (v, msg) => reloads.push([v, msg]));
+      noop, (v, msg) => reloads.push([v, msg]), FixedDate);
     await realBoot();
+    return { localStorage, S, reloads };
+  };
+  {
+    const { localStorage, S, reloads } = await bootAt("2026-11-30T23:00:00+08:00");
     check(localStorage.getItem("rg_reset_hint") === "1", "boot 401 后 rg_reset_hint=1", String(localStorage.getItem("rg_reset_hint")));
     check(localStorage.getItem("rg_last_uid") === "u-old", "boot 401 后 rg_last_uid 是被清掉的 uid", String(localStorage.getItem("rg_last_uid")));
     check(S.uid === "" && reloads.length === 1 && reloads[0][0] === "login", "仍清会话并回登录页", JSON.stringify(reloads));
+  }
+  {
+    const { localStorage, S, reloads } = await bootAt("2026-12-01T00:00:01+08:00");
+    check(localStorage.getItem("rg_reset_hint") === null && localStorage.getItem("rg_last_uid") === null,
+      "12 月起 boot 401 不再挂换库标记", String(localStorage.getItem("rg_reset_hint")));
+    check(S.uid === "" && reloads.length === 1 && reloads[0][0] === "login", "12 月起仍清会话并回登录页", JSON.stringify(reloads));
   }
   // 有标记：signin 401 → 表单下方出现固定文案，点两次也只有一段，toast 照旧
   {
